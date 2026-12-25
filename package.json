@@ -1,0 +1,17 @@
+{
+  "name": "getmusubi",
+  "version": "0.2.0",
+  "description": "Project memory for coding agents that survives compaction",
+  "type": "module",
+  "bin": { "musubi": "skills/musubi/scripts/musubi.mjs" },
+  "files": ["skills", "CHANGELOG.md"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test",
+    "bench": "node bench/truth.mjs final && node bench/recall.mjs final && node bench/depth.mjs final && node bench/session.mjs",
+    "site": "node site/build.mjs"
+  },
+  "keywords": ["claude-code", "codex", "cursor", "gemini-cli", "antigravity", "agent-skill", "context", "memory", "tokens"],
+  "repository": { "type": "git", "url": "git+https://github.com/Markk-dev/musubi.git" },
+  "license": "MIT"
+}
