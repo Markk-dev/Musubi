@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { renderCompactBrief } from '../skills/musubi/scripts/core.mjs';
 import { Store } from '../skills/musubi/scripts/store.mjs';
 
 const claude = process.argv[2] || 'claude';
@@ -68,6 +69,7 @@ try {
   const one = await run(claude, ['-p', 'musubi-live-test: should replies stream over SSE sockets? Run the tests.', '--session-id', id, '--allowedTools', 'Bash', '--model', 'sonnet', '--output-format', 'json']);
   if (!requests.length) console.log(one.out.slice(0, 1500));
   const [a, b] = requests;
+  assert.ok(a, 'Claude Code did not reach the local model stub');
   step('the start text reaches the model', text(a).includes('Project memory (musubi)') && text(a).includes('Never edit rows in `billing_ledger`'));
   step('the matching record is added to the request', text(a).includes(`${sse.id} decision api`));
   step('long output arrives folded, with the failing line', b && /lines folded/.test(text(b)) && text(b).includes('FAIL src/pay.test.ts') && !text(b).includes('dir120/'));
@@ -77,7 +79,7 @@ try {
   requests.length = 0;
   plan = [{ type: 'text', text: '<summary>musubi-live-test. Short summary.</summary>' }];
   const two = await run(claude, ['-p', '/compact', '--resume', id, '--model', 'sonnet', '--output-format', 'json']);
-  step('the summary request carries the brief', requests.some((r) => text(r).includes('Musubi keeps this project')));
+  step('the summary request carries the brief', requests.some((r) => text(r).includes(renderCompactBrief(store.graph()))));
   if (process.exitCode) console.log(two.out.slice(0, 800));
 
   requests.length = 0;
@@ -85,7 +87,7 @@ try {
   await run(claude, ['-p', 'musubi-live-test: why were the chunks buffered?', '--resume', id, '--model', 'sonnet', '--output-format', 'json']);
   const last = requests[0] ? text(requests[0]) : '';
   step('after compaction the records are back', last.includes('Never edit rows in `billing_ledger`') && last.includes('Short summary'));
-  step('after compaction the last request is replayed', /Where the work stood[\s\S]*should replies stream over SSE sockets/.test(last));
+  step('after compaction the last request is replayed', /(?:Latest|Previous|Original|Earlier) request[^\n]*should replies stream over SSE sockets/.test(last));
   step('a why question brings the words of the time', last.includes('at the time: "') && last.includes('nginx collects small chunks of 16 kB'));
   step('the old command output is gone', !last.includes('ok test 5 passed'));
   const log = path.join(dir, '.musubi/errors.log');

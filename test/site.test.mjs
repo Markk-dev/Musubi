@@ -104,43 +104,42 @@ test('the opening has one command, and the board has four measures', () => {
   assert.deepEqual([...html.matchAll(/id="t-v-(\w+)"/g)].map((m) => m[1]), ['kept', 'cost', 'sent', 'time']);
 });
 
-test('the light is only at the top and at the foot of the page', () => {
+test('the opening has one picture, in letters, and the page has no other', async () => {
   const html = read('index.html');
-  assert.equal(html.match(/<canvas/g).length, 3); // the sky, the light on the line, and the one at the foot
-  const below = html.slice(html.indexOf('<section class="story"'), html.indexOf('<section class="last'));
-  assert.doesNotMatch(below, /<canvas/);
-});
-
-test('light is cut into two tones, and more light never makes a cell darker', async () => {
-  let seen;
+  assert.equal(html.match(/<canvas/g).length, 1);
+  assert.match(html, /<section class="hero"><canvas class="ascii" aria-hidden="true">/);
+  // A stand-in for the browser's canvas that notes what is drawn.
+  const drawn = [];
+  const pen = { fillText() {}, clearRect() {}, drawImage: (...a) => drawn.push(a) };
+  globalThis.document = { createElement: () => ({ getContext: () => pen }) };
   globalThis.devicePixelRatio = 1.25;
-  const canvas = { style: {}, getContext: () => ({ createImageData: (w, h) => ({ data: new Uint8ClampedArray(w * h * 4) }), putImageData: (image) => (seen = new Uint32Array(image.data.buffer)) }) };
-  const { WARM, screen, threshold, cellSize } = await import('../site/src/dither.js');
-  const { hill } = await import('../site/src/glow.js');
-  assert.equal((cellSize() * devicePixelRatio) % 1, 0, 'a cell is a whole number of pixels');
-  assert.equal(new Set(Array.from({ length: 64 }, (_, i) => threshold(i % 8, i >> 3))).size, 64);
-  const s = screen(canvas);
-  s.fit(80, 80);
-  const share = (v) => { s.lum.fill(v); s.show(); const n = [0, 0, 0]; const tones = [0, ...[WARM.dark, WARM.light].map((c) => parseInt(`ff${c.slice(5)}${c.slice(3, 5)}${c.slice(1, 3)}`, 16))]; for (const c of seen) n[tones.indexOf(c)]++; return n.map((x) => x / seen.length); };
-  assert.deepEqual(share(0), [1, 0, 0]);
-  assert.deepEqual(share(0.5), [0, 1, 0]);
-  assert.deepEqual(share(1), [0, 0, 1]);
-  assert.deepEqual(share(0.25).map((x) => +x.toFixed(2)), [0.5, 0.5, 0]);
-  assert.deepEqual(share(0.75).map((x) => +x.toFixed(2)), [0, 0.5, 0.5]);
-  // The light is brightest at the foot of its hill and leaves the sky above it black.
-  s.fit(600, 200);
-  const at = { x: 300, foot: 200, wide: 280, high: 180 };
-  const row = (y) => { const l = s.lum.slice(y * s.w, (y + 1) * s.w); return l.reduce((a, v) => a + v, 0) / l.length; };
+  const { TONES, sheet, hill } = await import('../site/src/ascii.js');
+  const canvas = { style: {}, getContext: () => pen };
+  const s = sheet(canvas);
+  s.fit(1200, 176);
+  const at = { x: 600, wide: 550, high: 180 };
+  const row = (y) => s.lum.slice(y * s.cols, (y + 1) * s.cols).reduce((n, v) => n + v, 0) / s.cols;
   for (const time of [0, 7, 40, 300]) {
     hill(s, time, at);
-    assert.ok(s.lum.every((v) => v >= 0 && v < 1.3));
-    assert.ok(row(s.h - 6) > row(s.h >> 1) && row(s.h >> 1) > row(6), `${time}`);
-    assert.equal(row(0), 0);
+    assert.ok(s.lum.every((v) => v >= 0 && v < 1.1));
+    assert.ok(row(s.rows - 2) + row(s.rows - 3) > 2 * row(1), `${time}`);
+    assert.ok(s.lum.filter((v) => v > 0.8).length < s.lum.length * 0.06, 'never a bright patch');
   }
+  s.show();
+  assert.ok(drawn.length > 200);
+  drawn.length = 0;
+  s.show();
+  assert.equal(drawn.length, 0, 'letters that stay are not drawn again');
   hill(s, 7, at, 0);
-  assert.ok(s.lum.filter((v) => v > 0).length < s.lum.length * 0.02, 'before it comes in there is only night');
-  // Only a hint of red: each tone stays close to grey.
-  for (const c of Object.values(WARM)) { const [r, g, b] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16)); assert.ok(r > g && r > b && r - Math.min(g, b) < 40, c); }
+  assert.ok(s.lum.filter((v) => v > 0).length < s.lum.length * 0.02, 'before it comes in there is only black');
+  // Black and white: every tone is a plain grey, and darker than the text.
+  for (const t of TONES) assert.match(t, /^#([0-9a-f]{2})\1\1$/);
+  assert.ok(parseInt(TONES.at(-1).slice(1, 3), 16) < 0xa0);
+  // A page in a hidden pane has no size yet.
+  s.fit(0, 0);
+  assert.ok(canvas.width > 0 && canvas.height > 0);
+  delete globalThis.document;
+  delete globalThis.devicePixelRatio;
 });
 
 test('the four depths play by themselves and have nothing to click', () => {
@@ -199,21 +198,9 @@ test('a record card stays inside its column', () => {
 });
 
 test('a drawing that fails never hides the page', () => {
-  const css = fs.readFileSync(path.join(root, 'site/src/style.css'), 'utf8');
-  assert.doesNotMatch(css, /\.js \.dawn/); // the light half waits for the drawing, not for scripts
-  assert.match(css, /\.drawn \.dawn \{ background: #fafafa; \}/);
-  const home = fs.readFileSync(path.join(root, 'site/src/home.js'), 'utf8');
-  assert.match(home, /draw\(dawn, /);
-  assert.match(home, /draw\(dusk, /);
-});
-
-test('a page without a size yet still gets a canvas it can draw on', async () => {
-  globalThis.devicePixelRatio = 1.25;
-  const sizes = [];
-  const canvas = { style: {}, getContext: () => ({ createImageData: (w, h) => (sizes.push([w, h]), { data: new Uint8ClampedArray(w * h * 4) }), putImageData() {} }) };
-  const { screen } = await import('../site/src/dither.js');
-  screen(canvas).fit(0, 0);
-  assert.deepEqual(sizes, [[1, 1]]);
+  // Black, white and the picture's place come from the style sheet, not from a script.
+  assert.match(read('style.css'), /\.gauge::before \{ content: ""; [^}]*background: #fafafa; \}/);
+  assert.match(read('home.js'), /try \{\s+ascii\(\$\('\.top'\), still\);\s+\} catch/);
 });
 
 test('the old name appears only where it explains the change', () => {

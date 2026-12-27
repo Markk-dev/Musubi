@@ -50,13 +50,13 @@ These models compress numbers inside themselves. Musubi moves text in and out of
 | Near text in detail, far text compressed (V4) | **Depths.** One record at four sizes: index, line, record, source. The smaller ones lead back to the full text. |
 | The question decides what is kept (QwenLong-CPRS) | **Task.** Work gets records. A question about the past also gets sentences from the message behind them. A question about a topic gets all of it. |
 | Score blocks first, read the best ones after (NSA, MiniMax) | **Order.** Exact names first, then topic, then record, then sentence. |
-| A compressed view of everything, always read | **Anchor.** Every record in full if they fit in 2,000 tokens. If not, all rules in full and one short line for each other record. |
+| A compressed view of everything, always read | **Anchor.** Up to 2,000 estimated tokens with rules and open tasks prioritized. Large logs can retain only counts or a lookup hint for the rest. |
 | Top matches, read closely | **Pull.** The full text of up to five matching records joins the request. |
-| Chosen matches are reused, not found again | **Ledger.** Musubi knows which records a window holds and never adds one twice. |
+| Chosen matches are reused, not found again | **Ledger.** Tracks full records already shown. A distant record may get a reminder. |
 | Lookup by exact key | File names, routes, error codes and identifiers find their record directly, before any scoring. |
-| Replay only the last stretch | **Replay.** After compaction: the last requests, the edited files, the command that still fails. At most 700 tokens. |
+| Replay only the last stretch | **Replay.** After compaction, select recent request excerpts, relevant files, the last known unresolved command failure and the latest reply within 700 estimated tokens. |
 | Same bytes first | The anchor is written once per window. New text is only added after what is there. |
-| Summary carries only what the cache does not | **Brief.** Before compaction, the summariser gets the list of what is already on file. |
+| Summary carries only what the cache does not | **Brief.** Claude Code receives a short instruction to preserve active work and unsaved decisions. Echoing the entire list proved expensive. |
 
 ## 5. From the Neural Link Tree idea
 
@@ -66,7 +66,7 @@ The first sketch for this project described a latent context graph: small typed 
 - **Typed records with links.** Six types and four links: replaces, needs, because, about.
 - **Life cycle.** A record is live, replaced or archived. A match on a replaced record leads to the one that holds now. [Zep](https://arxiv.org/abs/2501.13956) does this with validity dates.
 - **Scoring.** `S(n) = R + 0.6 D + 0.12 I + 0.05 F + 0.08 C`.
-- **Rules are always there.** They do not depend on similarity.
+- **Rules have priority.** They do not depend on similarity and can overflow the budget.
 
 Two parts were changed after testing:
 
@@ -75,13 +75,13 @@ Two parts were changed after testing:
 
 From the later proposal for a memory with several resolutions, version 0.2.0 took these parts:
 
-- **The original can always be reached.** Each record holds a checksum of its message. Sentences are quoted word for word, never rewritten, and only when the checksum fits.
+- **Source tracking.** When available, a record stores a checksum of its redacted message excerpt. The source file stores up to 8,000 characters. Long chat turns are also searchable in the local archive.
 - **The task picks the size.** Simple word patterns read the request. On the test questions they were enough.
 - **Checks when a record is used.** Section 6 says how. Questions that find nothing are kept in a list.
 
 A model that scores each token, as in QwenLong-CPRS, was left out. It would need a download and a graphics card, and choosing whole sentences by their words found 15 of 16 details in the test.
 
-Left out on purpose: embeddings and a vector database. They need a download or a service, and the short lines in the anchor let the model itself do the matching that word search cannot.
+Musubi uses local lexical matching and graph links. Short lines sometimes help with vocabulary mismatches. Records outside the starting text can still be missed.
 
 ## 6. False memories
 
@@ -108,7 +108,7 @@ Long windows make all of this worse. Text that resembles the answer distracts mo
 
 ## 8. What is not known yet
 
-- No live model has worked a full task with Musubi in a controlled test. The benchmark counts tokens and checks whether records are in the window. It does not grade answers.
+- A [live coding comparison](https://github.com/Markk-dev/musubi/blob/main/docs/live-benchmark.md) scored generated programs and warning recall on one synthetic task. Results on unfamiliar repositories and naturally exhausted windows remain unknown.
 - The test records and all questions were written by one author, which flatters the matching.
 - How often an agent remembers to write a save line has not been measured.
-- Codex, Gemini CLI and Cursor were tested with the input their documentation describes, not inside the programs.
+- The live Codex harness supplied hook output directly. Native hook registration in Codex, Gemini CLI and Cursor still needs integration testing.

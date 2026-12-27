@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { DEFAULTS, TYPES, RELATIONS, buildGraph, cleanCord, defaultImportance, extractKeys, filesOf, findTwin, live, normKey, redact } from './core.mjs';
+import { DEFAULTS, TYPES, RELATIONS, buildGraph, cleanCord, defaultImportance, estimateTokens, foldOutput, extractKeys, filesOf, findTwin, live, normKey, redact } from './core.mjs';
 import { MANIFESTS, checkProof, clash, findDeps, findProof, patterns, unsupported } from './check.mjs';
 
 export const DIR = '.musubi';
@@ -158,7 +158,7 @@ export class Store {
         }
         const e = {
           e: 'tie', id: newId(graph.knots), at: ctx.at || new Date().toISOString(), type, cord, text,
-          keys: [...new Set([...extractKeys(text), ...(raw.keys || []).map(normKey)])].slice(0, 24),
+          keys: [...new Set([...extractKeys(text), ...(raw.keys || []).map((key) => normKey(redact(key)))])].slice(0, 24),
           links, by: raw.by || ctx.by || 'agent',
         };
         if (raw.imp != null && raw.imp !== defaultImportance(type)) e.imp = raw.imp;
@@ -187,7 +187,6 @@ export class Store {
     const hits = this.search([...new Set(texts.flatMap(patterns))], ctx.files);
     const manifests = MANIFESTS.map((f) => [f, this.read(f)]).filter(([, body]) => body != null);
     const where = this.finder();
-    const old = () => [...this.graph().knots.values()].filter((k) => !k.lost).map((k) => k.text);
     return texts.map((text) => {
       const code = findProof(text, hits);
       const deps = manifests.flatMap(([f, body]) => findDeps(text, f, body)).slice(0, 1);
@@ -195,7 +194,9 @@ export class Store {
       if (ctx.heard && code) {
         // Cheapest sources first. The rest is only read when something is left.
         const seen = [...hits.map((h) => `${h.text} ${h.file}`), ...manifests.map(([, body]) => body)];
-        for (const more of [ctx.heard, old, ctx.earlier || (() => [])]) {
+        // Other notes can repeat a coincidence (e.g. the same percentile).
+        // Only code, user text and tool output count as evidence.
+        for (const more of [ctx.heard, ctx.earlier || (() => [])]) {
           seen.push(...more());
           lost = unsupported(text, seen).slice(0, 4);
           if (!lost.length) break;
@@ -233,7 +234,7 @@ export class Store {
   checker() {
     const bodies = new Map();
     const found = new Map();
-    const read = (f) => bodies.get(f) ?? bodies.set(f, this.read(f)).get(f);
+    const read = (f) => bodies.has(f) ? bodies.get(f) : bodies.set(f, this.read(f)).get(f);
     const find = (name) => found.get(name) ?? found.set(name, this.search(patterns(`\`${name}\``))).get(name);
     const where = this.finder();
     return (k) => {
@@ -318,13 +319,42 @@ export class Store {
     return readLines(path.join(this.dir, 'gaps.jsonl'));
   }
   saveTurns(session, turns) {
-    for (const t of turns) this.appendLocal('turns.jsonl', { s: String(session).slice(0, 12), at: t.at, role: t.role, text: redact(t.text).slice(0, 6000) });
+    return turns.map((t) => {
+      const text = redact(t.text);
+      const blob = text.length > 6000 || t.role === 'tool' ? this.saveBlob(text) : undefined;
+      this.appendLocal('turns.jsonl', { s: String(session).slice(0, 12), at: t.at, role: t.role,
+        text: text.slice(0, t.role === 'tool' ? 200 : 6000), blob, tool: t.tool, call: t.call });
+      return blob;
+    });
   }
   turns() {
     return readLines(path.join(this.dir, 'turns.jsonl'));
   }
   appendLocal(file, obj) {
     fs.appendFileSync(path.join(this.dir, file), JSON.stringify(obj) + '\n');
+  }
+
+  // Shared by Claude's output hook and the explicit stdin filter. Store
+  // evidence before replacing any output and count the recovery notice.
+  fold(text, command, session) {
+    if (!this.config.fold) return null;
+    const f = foldOutput(text, { ...this.config, command });
+    if (!f) return null;
+    const blob = this.saveBlob(text);
+    const note = `[musubi: ${f.hidden} of ${f.lines} lines folded. Check omitted details with ${this.command} show ${blob}, or add --grep "<text>"]`;
+    const stdout = f.text + '\n' + note;
+    const saved = f.before - estimateTokens(stdout);
+    if (saved <= 0) return null;
+    if (session) {
+      const s = session.state;
+      s.stats.foldedTokens = (s.stats.foldedTokens || 0) + saved;
+      if (f.codes.length) {
+        const past = (s.diagnostics || []).filter((e) => e.blob !== blob);
+        s.diagnostics = [...past, { blob, codes: f.codes }].slice(-4);
+      }
+      session.save();
+    }
+    return stdout;
   }
 
   saveBlob(text) {

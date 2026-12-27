@@ -257,13 +257,24 @@ export const asksDecision = (query) => !ADVICE.test(query) && ASKED.some((re) =>
 // that only sits inside a path or a domain does not count as covered.
 export function nameless(query, texts, isKey) {
   const lost = new Set();
-  let words;
+  // Scan only as far as needed for positive matches. Keep a shared cursor
+  // for the other names in this question, without tokenizing every record.
+  const words = new Set();
+  let rows;
   const common = (w) => STOP.has(w.toLowerCase()) || PLAIN.has(stem(w.toLowerCase()));
   const check = (w) => {
     w = w?.replace(/^[.@/-]+|[.?!,/-]+$/g, '');
     if (!w || w.length < 2 || isKey(w)) return;
-    words ||= new Set(texts().flatMap((t) => terms(t.replace(/[\w@-]+(?:[./][\w@-]+)+/g, ' '))));
-    if (!terms(w).some((t) => words.has(t))) lost.add(w);
+    const wanted = terms(w);
+    rows ||= texts()[Symbol.iterator]();
+    while (!wanted.some((t) => words.has(t))) {
+      const next = rows.next();
+      if (next.done) {
+        lost.add(w);
+        break;
+      }
+      for (const word of terms(next.value.replace(/[\w@-]+(?:[./][\w@-]+)+/g, ' '))) words.add(word);
+    }
   };
   for (const m of query.matchAll(OBJECT)) check([m[1], m[2]].find((w) => w && !common(w)));
   for (const m of query.matchAll(TARGET)) if (!common(m[1])) check(m[1]);

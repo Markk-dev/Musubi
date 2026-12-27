@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { TYPES, estimateTokens, latest, live, recall, renderAnchor, renderKnot, terms } from './core.mjs';
+import { TYPES, estimateTokens, redact, latest, live, recall, renderAnchor, renderKnot, renderReplay, terms } from './core.mjs';
 import { settle } from './check.mjs';
 import { Store, findRoot, readJson } from './store.mjs';
 
@@ -18,6 +18,9 @@ Records
       --cord <topic>  --replaces <id>  --needs <id>  --because <id>  --key <word>
   pull "<question>" [--why]     show the records that match
       --deep                    quote the messages they came from
+  fold [--session ID] [--command NAME]   shorten a log from stdin
+  handoff --session ID [--budget N]   rebuild a local summary without a model call
+  brief "<task>" [--budget N]   prepare a scoped handoff for a side agent
   topics                        every topic, with a count
   show <id> [--grep <text>]     one record with its history, or a folded output
   list [type or topic] [--all]
@@ -128,10 +131,46 @@ const COMMANDS = {
     const res = recall(graph, query, { ...store.config, command: store.command, sourceOf: store.sourceOf(graph), look: store.checker(), ...(values.deep ? { task: 'past' } : {}), ...(budget ? { pullTokens: budget, topicTokens: budget } : {}) });
     if (values.json) return say(JSON.stringify({ task: res.task, tokens: res.tokens, records: res.chosen.map((c) => ({ ...c.knot, score: c.score && +c.score.toFixed(3), why: c.why, source: res.quotes.find((q) => q.knot.id === c.knot.id)?.said })) }, null, 2));
     if (!res.text) return say(`No record matches. Search earlier conversations with: ${store.command} find "${query}"`);
-    say(res.text.split('\n').slice(1).join('\n'));
+    say(res.text.replace(/^From this project's memory \(musubi\):\n/, ''));
     if (!values.why) return;
     say(`\nRead as a question about ${{ past: 'the past, so messages are quoted', topic: 'a whole topic', work: 'work, so records are enough' }[res.task]}`);
     for (const c of res.chosen) say(`${c.knot.id}  ${c.parts ? `${Object.entries(c.parts).map(([k, v]) => `${k} ${v.toFixed(2)}`).join('  ')}  score ${c.score.toFixed(2)}  ` : ''}${c.why.join('; ')}`);
+  },
+
+  fold() {
+    const { values } = args({ session: { type: 'string' }, command: { type: 'string' } });
+    const id = values.session;
+    if (id !== undefined && !/^[\w-]{1,64}$/.test(id)) return fail('Invalid session ID.');
+    const input = fs.readFileSync(0);
+    // Keep non-text data unchanged. Never execute the supplied command.
+    const text = input.toString('utf8');
+    if (text.includes('\0') || !input.equals(Buffer.from(text))) return process.stdout.write(input);
+    let output;
+    try {
+      const store = open();
+      output = store.fold(text, values.command, id ? store.session(id) : undefined);
+    } catch (e) {
+      process.stderr.write('Musubi could not fold this log: ' + e.message + '\n');
+    }
+    process.stdout.write(output ?? input);
+  },
+
+  brief() {
+    const { values, positionals } = args({ budget: { type: 'string' } });
+    const task = redact(positionals.join(' ').trim());
+    if (!task) return fail('Give the side agent a specific task.');
+    writeBrief(open(), task, Number(values.budget ?? 600));
+  },
+
+  handoff() {
+    const { values, positionals } = args({ session: { type: 'string' }, budget: { type: 'string' } });
+    const store = open();
+    const key = values.session;
+    if (!key || !/^[\w-]{1,64}$/.test(key) || !fs.existsSync(path.join(store.dir, 'state', key + '.json'))) {
+      return fail('Choose an existing --session from status --json (sessionIds).');
+    }
+    const { state } = store.session(key);
+    writeBrief(store, redact(positionals.join(' ').trim()), Number(values.budget ?? 1000), state);
   },
 
   topics() {
@@ -198,21 +237,28 @@ const COMMANDS = {
     const store = open();
     const q = new Set(terms(positionals.join(' ')));
     if (!q.size) return fail('Give a few words to search for.');
-    const turns = store.turns().map((t) => ({ ...t, set: new Set(terms(t.text)) }));
+    // Scan long local messages one at a time. Overlapping excerpts keep a
+    // search hit in the middle of a long line visible in the printed result.
+    const turns = store.turns().map((t) => {
+      const text = (t.blob && store.blob(t.blob)) || t.text;
+      let best = { t, set: new Set(), snippet: '' };
+      for (let i = 0; i < text.length; i += 560) {
+        const snippet = text.slice(i, i + 700);
+        const set = new Set(terms(snippet));
+        const count = [...q].filter((w) => set.has(w)).length;
+        if (count > (best.count || 0)) best = { t, set, snippet, count };
+      }
+      return best;
+    });
     const df = (w) => turns.reduce((n, t) => n + t.set.has(w), 0);
     const idf = new Map([...q].map((w) => [w, Math.log(1 + turns.length / (1 + df(w)))]));
-    const hits = turns.map((t) => ({ t, s: [...q].reduce((n, w) => n + (t.set.has(w) ? idf.get(w) : 0), 0) / Math.sqrt(1 + t.set.size / 120) })).filter((h) => h.s > 0).sort((a, b) => b.s - a.s).slice(0, 3);
+    const hits = turns.filter((t) => t.count).map(({ t, set, snippet }) => ({
+      t, snippet, s: [...q].reduce((n, w) => n + (set.has(w) ? idf.get(w) : 0), 0) / Math.sqrt(1 + set.size / 120),
+    })).sort((a, b) => b.s - a.s).slice(0, 3);
     if (!hits.length) return say('No earlier message contains those words.');
-    for (const { t } of hits) {
-      // Show the part of the message with the most matching words.
-      const parts = t.text.split(/\n+/);
-      let best = 0;
-      let top = -1;
-      parts.forEach((p, i) => {
-        const n = terms(p).filter((w) => q.has(w)).length;
-        if (n > top) [top, best] = [n, i];
-      });
-      say(`${day(t.at || '')} ${t.role}: ${parts.slice(Math.max(0, best - 1), best + 3).join('\n').slice(0, 700)}\n`);
+    for (const { t, snippet } of hits) {
+      const link = t.blob ? ' [show ' + t.blob + ']' : '';
+      say(day(t.at || '') + ' ' + [t.role, t.tool, t.call].filter(Boolean).join(' ') + link + ': ' + snippet + '\n');
     }
   },
 
@@ -236,17 +282,19 @@ const COMMANDS = {
     const graph = store.graph();
     const all = [...graph.knots.values()];
     const by = (s) => all.filter((k) => k.status === s).length;
-    const total = { prompts: 0, pullTokens: 0, anchorTokens: 0, foldedTokens: 0, compactions: 0, pulled: 0 };
+    const total = { prompts: 0, pullTokens: 0, anchorTokens: 0, replayTokens: 0, briefTokens: 0, foldedTokens: 0, compactions: 0, pulled: 0 };
     const dir = path.join(store.dir, 'state');
     const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => f.endsWith('.json')) : [];
     for (const f of files) for (const [k, v] of Object.entries(readJson(path.join(dir, f))?.stats || {})) total[k] = (total[k] || 0) + v;
+    total.addedTokens = total.pullTokens + total.anchorTokens + total.briefTokens + total.replayTokens;
+    total.netTokens = total.addedTokens - total.foldedTokens;
     const memory = estimateTokens(live(graph).map(renderKnot).join('\n'));
     const anchor = estimateTokens(renderAnchor(graph, { ...store.config, command: store.command }).text);
-    const out = { live: by('live'), superseded: by('superseded'), archived: by('archived'), memoryTokens: memory, anchorTokens: anchor, sessions: files.length, ...{ use: total } };
+    const out = { live: by('live'), superseded: by('superseded'), archived: by('archived'), memoryTokens: memory, anchorTokens: anchor, sessions: files.length, sessionIds: files.map((f) => f.slice(0, -5)), use: total };
     if (values.json) return say(JSON.stringify(out, null, 2));
     say(`${out.live} records in force, ${out.superseded} replaced, ${out.archived} archived`);
     say(`All records: about ${memory} tokens. Loaded at the start of a window: about ${anchor}.`);
-    if (files.length) say(`${files.length} sessions: ${total.prompts} prompts, ${total.compactions} compactions. Added ${total.pullTokens + total.anchorTokens} tokens, folded away ${total.foldedTokens}.`);
+    if (files.length) say(`${files.length} sessions: ${total.prompts} prompts, ${total.compactions} compactions. Estimated hook text added ${total.addedTokens} tokens, folded away ${total.foldedTokens}, net ${total.netTokens}. Excludes model usage and cache effects.`);
   },
 
   async doctor() {
@@ -285,6 +333,41 @@ const COMMANDS = {
     if (out) process.stdout.write(out);
   },
 };
+
+// Only an explicit handoff may include session history. Both modes are
+// read-only and local, so preparing a side task cannot consume the parent's
+// seen ledger or copy conversation text to the shared log.
+function writeBrief(store, task, cap, state) {
+  if (!Number.isSafeInteger(cap) || cap < 1) return fail('--budget takes a positive integer.');
+  const graph = store.graph();
+  const rules = live(graph).filter((k) => k.type === 'rule');
+  const look = store.checker();
+  const block = renderAnchor({ knots: new Map(rules.map((k) => [k.id, k])) },
+    { ...store.config, look, anchorTokens: cap });
+  const parts = [
+    task && 'Task ' + JSON.stringify(task),
+    state ? 'Earlier session excerpts. Verify the current state before continuing.' :
+      'Return findings, evidence and blockers. Leave project memory updates to the parent.',
+    block.text,
+  ].filter(Boolean);
+  const room = () => cap - estimateTokens(parts.join('\n')) - 1;
+  if (!block.full || room() < 0) return fail('The task and rules exceed this budget. Increase --budget or shorten the task.');
+  let query = task;
+  if (state) {
+    const work = renderReplay(state, {
+      replayTokens: Math.min(room(), store.config.replayTokens), focus: task, expandRequests: true,
+      printedRules: rules.filter((k) => block.ids.includes(k.id) && block.text.includes(k.text)).map((k) => k.text),
+    });
+    if (!work) return fail('No session excerpts fit. Check the session or increase --budget.');
+    parts.push(work);
+    query ||= [...state.prompts.slice(-3), state.failure?.command, state.failure?.line].join(' ');
+  }
+  if (room() > 0 && query) {
+    const matches = recall(graph, query, { ...store.config, look, task: 'work', seen: block.ids, pullTokens: room() });
+    if (matches.text) parts.push(matches.text);
+  }
+  say(parts.join('\n'));
+}
 
 async function setState(event, word) {
   const store = open();

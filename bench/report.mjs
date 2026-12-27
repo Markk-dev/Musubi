@@ -34,7 +34,7 @@ const more = (title, body) => `<details><summary>${title}</summary>\n\n${body}\n
 Object.assign(facts, { truth: `${T.on} of ${T.cases}`, truthOff: `${T.off} of ${T.cases}`, truthFirst: FIRST });
 export const text = `# Benchmarks
 
-No model runs in these tests. They count tokens and check what is in the window.
+The session is a simulation. The tests estimate tokens and check which text reaches the window. They do not score model answers or measure a bill.
 
 ## One session, five windows
 
@@ -44,48 +44,53 @@ The same ${A.requests} requests and ${int(A.work)} tokens of work, with five win
 | --- | --- | --- | --- | --- | --- |
 ${rows}
 
-The small window saves the money. Musubi adds ${f.over} to it and keeps the memory.
+At 100K, Musubi costs ${f.over} more than the same window alone. It puts ${by.musubi.full} of ${by.musubi.need} required records in full view, up from ${by.small.full}. The smaller window accounts for the saving against 400K.
 
 ${more('What the numbers mean', `- Cost: the 400K window is 100%.
 - Records kept: how often a needed record was in the window, word for word. With Musubi the rest were there as a short line.
-- Without Musubi, a summary may keep more than this test can see.
+- The simulator gives summaries no credit for remembering a record. This favors Musubi. The generated workload assumes every save succeeds.
+- The model would see ${int(by.musubi.own)} extra tokens of Musubi text before counting repeats, including ${int(by.musubi.brief)} for summary instructions. The simulation gives no credit for folding or reducing summary size and rereads.
 - In twelve other random sessions the cost was ${span('cost')} and ${span('full')} of the records were kept.`)}
 
 ${more('Assumptions', `| | |
 | --- | --- |
-| Calls to the model | ${int(by.default.calls)} |
+| Simulated calls at 400K | ${int(by.default.calls)} |
 | System prompt and tools | ${int(A.system)} tokens |
-| Compaction starts | ${int(A.margin)} tokens below the setting, as in Claude Code |
+| Compaction starts | ${int(A.margin)} tokens below the setting in this simulation |
 | Summary | ${int(A.summary)} tokens |
 | Files opened again afterwards | ${int(A.reread)} tokens |
 | Cached, new and output tokens | ${A.read}, ${A.write} and ${A.output} times the price of input |
 | Cache | always warm, which favours large windows |`)}
 
+## Compaction and tool output
+
+Run \`node bench/handoff.mjs\` for the actual strings emitted by both hook formats on a generated transcript. It checks the original constraint, current component, timeout, edited path, failing command, diagnostic and next action. It also checks for a hidden error in a long test log. The [usage audit](https://github.com/Markk-dev/musubi/blob/main/docs/usage-audit.md) includes independent tokenizer counts and limitations.
+
 ## Wrong memories
 
-${T.cases} new cases, each one in a real project folder, with Musubi's checks off and on. A case passes when the agent gets the true text and no false one.
+${T.cases} scripted cases run in temporary projects with checks off and on. A case passes when its expected strings and warning conditions match.
 
 | What goes wrong | Checks off | Checks on |
 | --- | --- | --- |
 ${T.groups.map((g) => `| ${g.title} | ${g.off} of ${g.cases} | ${g.on} of ${g.cases} |`).join('\n')}
 | **All cases** | ${T.off} of ${T.cases} | ${T.on} of ${T.cases} |
 
-The first run passed ${FIRST}. Two general fixes did the rest. The notes were ${T.tokensOff} tokens long on average without the checks and ${T.tokensOn} with them.
+The project originally reported ${FIRST} passes before fixes. These cases are now regression tests. The notes were ${T.tokensOff} tokens long on average without the checks and ${T.tokensOn} with them.
 
 ## Finding the right record
 
 105 records, and questions the way a developer types them.
 
-| | Tuning questions | New questions |
+| | Tuning questions | Regression questions |
 | --- | --- | --- |
 | Questions | ${r.recall.tune.probes} | ${final.probes} |
 | Record in full | ${p(r.recall.tune.fullText)} | ${p(final.fullText)} |
 | At least a short line | ${p(r.recall.tune.atLeastHeadline)} | ${p(final.atLeastHeadline)} |
 | Reason found when asked why | ${tuned.found} of ${tuned.details} | ${deep.found} of ${deep.details} |
 | Small talk that got a note | ${r.recall.tune.quietWithNotes} of ${r.recall.tune.quietPrompts} | ${final.quietWithNotes} of ${final.quietPrompts} |
-| Tokens added to a request | ${Math.round(r.recall.tune.tokensPerPrompt)} | ${Math.round(final.tokensPerPrompt)} |
+| Estimated tokens per work request, including headers | ${Math.round(r.recall.tune.tokensPerPrompt)} | ${Math.round(final.tokensPerPrompt)} |
 
-${more('New questions that missed', `${[...r.recall.missed, ...r.depth.missed].map((q) => `- ${q}`).join('\n')}
+${more('Questions that missed', `${[...r.recall.missed, ...r.depth.missed].map((q) => `- ${q}`).join('\n')}
 
 They share no word with their record, or only an everyday one.`)}
 
@@ -95,13 +100,13 @@ They share no word with their record, or only an everyday one.`)}
 | --- | --- | --- | --- | --- |
 ${r.scale.map((s) => `| ${int(s.records)} | ${p(s.full)} | ${p(s.line)} | ${s.found} of ${s.details} | ${int(s.anchor)} tokens |`).join('\n')}
 
-A request takes ${speed.rows.map(([n, ms]) => `${ms} ms with ${int(n)} records`).join(', ')}. That is the median of nine runs on a Windows laptop, and Node itself needs ${speed.bare} ms of it.
+The same history question took ${speed.rows.map(([n, ms]) => `${ms} ms with ${int(n)} log entries`).join(', ')}. Each figure is the median of nine hook invocations in one session on Windows with Node ${speed.version}. Bare Node startup took ${speed.bare} ms.
 
 ## Limits
 
-- Nobody has measured yet whether an agent finishes real tasks better.
-- One author wrote the records and the questions. Your project will differ.
-- Claude Code 2.1.358 was tested as a running program. Codex, Gemini CLI and Cursor were tested with the input from their documentation.
+- A separate [live comparison](https://github.com/Markk-dev/musubi/blob/main/docs/live-benchmark.md) grades one synthetic coding task after three resets. Results on real repositories may differ.
+- The fixture sets were inspected during development. Independent projects and unseen questions may produce different results.
+- Claude Code 2.1.358 was tested as a running program. The live Codex harness invoked Musubi hooks directly. Gemini CLI and Cursor used event fixtures.
 
 ## Run it yourself
 
@@ -109,7 +114,9 @@ A request takes ${speed.rows.map(([n, ms]) => `${ms} ms with ${int(n)} records`)
 node bench/truth.mjs final --misses
 node bench/recall.mjs final --misses
 node bench/depth.mjs final --misses
-node bench/session.mjs
+node bench/session.mjs --sensitivity
+node bench/paired-report.mjs
+node bench/handoff.mjs
 node bench/speed.mjs
 node bench/claude-code.mjs <path to claude>
 \`\`\`

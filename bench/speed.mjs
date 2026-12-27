@@ -13,7 +13,7 @@ const env = { ...process.env, CLAUDE_PROJECT_DIR: '' };
 const time = (args, cwd, input) => median(Array.from({ length: 9 }, () => {
   const t = performance.now();
   const r = spawnSync(process.execPath, args, { cwd, input, env, encoding: 'utf8' });
-  if (r.status) throw new Error(r.stderr);
+  if (r.error || r.status !== 0) throw r.error || new Error(r.stderr);
   return performance.now() - t;
 }));
 const out = { version: process.versions.node, bare: Math.round(time(['-e', '0'], os.tmpdir())), rows: [] };
@@ -24,7 +24,8 @@ for (const n of [100, 1000, 10000]) {
   s.append(events);
   for (const [id, text] of Object.entries(sources)) s.appendLocal('source.jsonl', { id, at: events[0].at, text });
   const ms = time([CLI, 'hook', 'UserPromptSubmit', '--agent', 'claude'], dir, JSON.stringify({ session_id: 'x', cwd: dir, prompt: 'why did we go with SSE for the assistant replies?' }));
-  out.rows.push([n, Math.round(ms)]);
+  if (fs.existsSync(path.join(s.dir, 'errors.log')) || s.session('x').state.stats.prompts !== 9) throw new Error('Prompt hook failed');
+  out.rows.push([events.length, Math.round(ms)]);
   fs.rmSync(dir, { recursive: true, force: true });
 }
 console.log(out);

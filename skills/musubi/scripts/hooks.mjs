@@ -1,12 +1,13 @@
 // Lifecycle hooks. Each one reads JSON on stdin and prints JSON or nothing.
 // A hook must never get in the way of the agent, so every failure is written to
 // .musubi/errors.log and the hook exits 0 with no output.
-import { estimateTokens, extractKeys, findRules, foldOutput, headline, live, namedCords, parseLines, recall, renderAnchor, renderCompactBrief, renderReplay } from './core.mjs';
+import { abridge, redact, estimateTokens, extractKeys, findRules, headline, live, namedCords, parseLines, recall, renderAnchor, renderCompactBrief, renderReplay } from './core.mjs';
+import { createHash } from 'node:crypto';
 import { Store, findRoot } from './store.mjs';
 import { readTranscript, typedByUser } from './transcript.mjs';
 import { refreshRuleFiles } from './agents.mjs';
 
-export const HOW = 'To save a record, end a reply with a line such as: musubi: decision(api) Stream over SSE, not WebSocket. Types: rule, decision, fact, fix, rejected, task. Save what the user said or you checked, never a guess. [replaces k1a2b] changes a record, [keys: other, words] helps to find it. Answer first, no recaps.';
+export const HOW = 'To save a record, end a reply with e.g. musubi: decision(api) Stream over SSE [replaces k1a2b]. Types: rule, decision, fact, fix, rejected, task. Only save verified or user-stated facts.';
 
 // What one hook may add before the agent cuts it off: 10,000 characters in Claude
 // Code, about 2,500 tokens in Codex.
@@ -28,7 +29,14 @@ export function runHook(event, input, agent = 'claude') {
   try {
     const step = STEPS[EVENTS[event]];
     if (!step) return null;
-    return step({ event, input, agent, store, session: store.session(input.session_id || input.conversation_id) });
+    // A child can share its parent's session_id. Never import its prompts,
+    // tool results or save lines into the parent. Keep fold stats separate.
+    let id = input.session_id || input.conversation_id;
+    if (input.agent_id) {
+      if (EVENTS[event] !== 'output') return null;
+      id = 'child-' + digest(JSON.stringify([id, input.agent_id]));
+    }
+    return step({ event, input, agent, store, session: store.session(id) });
   } catch (err) {
     store.logError(`${agent} ${event}`, err);
     return null;
@@ -45,7 +53,8 @@ const context = (event, text, user) => {
 export const LATER = 'If the summary disagrees with a record, the record counts, unless the change came later.';
 const count = (s, name, n) => (s.stats[name] = (s.stats[name] || 0) + n);
 
-const replayText = ({ store, session: { state: s } }) => renderReplay({ prompts: s.prompts, files: s.files, failure: s.failure, reply: s.reply }, store.config);
+const digest = (s) => createHash('sha256').update(s).digest('hex').slice(0, 24);
+const replayText = ({ store, session: { state } }) => renderReplay(state, store.config);
 
 // Text for the start of a window. Marks what it holds as already in the window.
 function openWindow(h, { replay, after = replay }) {
@@ -101,19 +110,36 @@ function outdated({ store, session: { state: s } }, graph, look, skip) {
 function harvest({ store, session, input }, reply) {
   const s = session.state;
   const file = input.transcript_path;
-  const fresh = file ? readTranscript(file, s.transcript === file ? s.offset : 0) : { turns: [], files: [], heard: [], size: 0, acts: 0, offset: s.offset };
+  const id = input.session_id || input.conversation_id;
+  const onTool = store.config.archiveTools ? (at, call, tool, text) => {
+    if (text) store.saveTurns(id, [{ at, call, tool, text, role: 'tool' }]);
+  } : undefined;
+  const same = file === s.transcript;
+  const fresh = file ? readTranscript(file, same ? s.offset : 0, {
+    pending: same ? s.pendingCalls : [], failure: s.failure, onTool,
+  }) : { turns: [], files: [], heard: [], size: 0, acts: 0, offset: s.offset };
+  if (fresh.pending) s.pendingCalls = fresh.pending.map(([key, cmd]) => [key, redact(cmd)]);
   s.transcript = file || s.transcript;
   s.offset = fresh.offset;
   s.size = (s.size || 0) + fresh.size;
   if (fresh.acts) s.moved = true; // the project may have changed
-  for (const f of fresh.files) s.files = [...s.files.filter((x) => x !== f), f].slice(-40);
-  if (fresh.failure !== undefined) s.failure = fresh.failure;
+  for (const key of ['files', 'reads']) {
+    if (!fresh[key]?.length) continue;
+    s[key] = [...new Set([...(s[key] || []), ...fresh[key].map(redact)].reverse())].slice(0, 100).reverse();
+  }
+  if (fresh.failure !== undefined) s.failure = fresh.failure && {
+    command: redact(fresh.failure.command), line: redact(fresh.failure.line),
+  };
 
   // The transcript can lag behind the reply that just ended.
-  if (reply && !fresh.turns.some((t) => t.role === 'agent' && t.text.trim() === reply.trim()) && s.reply !== reply) fresh.turns.push({ role: 'agent', at: new Date().toISOString(), text: reply });
+  if (reply && !fresh.turns.some((t) => t.role === 'agent' && t.text.trim() === reply.trim()) && s.lastReply !== digest(reply)) fresh.turns.push({ role: 'agent', at: new Date().toISOString(), text: reply });
   const lastPrompts = new Set(s.saved || []);
-  const turns = fresh.turns.filter((t) => !(t.role === 'user' && lastPrompts.has(t.text.slice(0, 200))));
-  store.saveTurns(input.session_id, turns);
+  const turns = fresh.turns.filter((t) => !(t.role === 'user' && lastPrompts.delete(digest(t.text))));
+  s.saved = [...lastPrompts];
+  const blobs = store.saveTurns(id, turns);
+  turns.forEach((t, i) => {
+    if (t.role === 'user') rememberPrompt(s, t.text, blobs[i]);
+  });
 
   // Without a transcript that can be read, nobody knows what the agent saw.
   const heard = fresh.heard.length ? { heard: () => fresh.heard, earlier: () => [...readTranscript(file).heard, ...(s.prompts || [])] } : {};
@@ -125,11 +151,25 @@ function harvest({ store, session, input }, reply) {
     if (done.length) changed = store.mark('archive', done, { why: 'done' }).ok.length > 0 || changed;
   }
   const last = [...fresh.turns].reverse().find((t) => t.role === 'agent');
-  if (last) s.reply = last.text.slice(-1200);
+  if (last) {
+    s.lastReply = digest(last.text);
+    s.replyBlob = blobs[turns.lastIndexOf(last)];
+    s.reply = abridge(redact(last.text).replace(/^\s*musubi:.*$/gim, ''), 1200);
+  }
   // These records are in the window already: the agent just wrote them.
   show(s, made.filter((m) => m.id).map((m) => m.id));
   if (changed || made.some((m) => m.isNew)) refreshRuleFiles(store);
   return made;
+}
+
+function rememberPrompt(s, prompt, blob) {
+  const text = abridge(redact(prompt), 1200);
+  if (!s.first) {
+    s.first = text;
+    s.firstBlob = blob;
+  }
+  s.promptBlobs = [...(s.promptBlobs || s.prompts.map(() => null)), blob].slice(-6);
+  s.prompts = [...s.prompts, text].slice(-6);
 }
 
 const STEPS = {
@@ -140,6 +180,8 @@ const STEPS = {
     if (source === 'resume' && session.state.started) return null;
     // Claude Code runs a second hook for the replay, so each has its own room.
     const text = openWindow(h, { replay: source === 'compact' && agent !== 'claude', after: source === 'compact' });
+    // The separate Claude replay runs concurrently and can't write state.
+    if (agent === 'claude' && source === 'compact') count(session.state, 'replayTokens', estimateTokens(replayText(h)));
     session.state.pending = false;
     session.save();
     if (agent === 'cursor') return JSON.stringify({ additional_context: text });
@@ -158,9 +200,9 @@ const STEPS = {
     const human = typedByUser(prompt);
     const saved = [];
     if (human) {
-      s.prompts = [...s.prompts, prompt.slice(0, 1200)].slice(-6);
-      s.saved = [...(s.saved || []), prompt.slice(0, 200)].slice(-20);
-      store.saveTurns(input.session_id || input.conversation_id, [{ role: 'user', at: new Date().toISOString(), text: prompt }]);
+      const [blob] = store.saveTurns(input.session_id || input.conversation_id, [{ role: 'user', at: new Date().toISOString(), text: prompt }]);
+      rememberPrompt(s, prompt, blob);
+      s.saved = [...(s.saved || []), digest(prompt)].slice(-20);
       if (store.config.autoRules) {
         const rules = findRules(prompt).map((text) => ({ type: 'rule', text, conf: 0.8, source: prompt }));
         if (rules.length) saved.push(...store.tie(rules, { session: input.session_id, by: 'user' }).filter((r) => r.isNew));
@@ -191,8 +233,10 @@ const STEPS = {
     }
     const graph = store.graph();
     const look = store.checker();
+    // Gemini discards previous prompt notes, but a just-rendered anchor is
+    // present in this same hook and must not be duplicated below.
     const far = (id) => keeps && (s.size || 0) - (s.at?.[id] || 0) > store.config.farTokens;
-    const r = recall(graph, prompt, { ...store.config, command: store.command, seen: keeps ? s.seen : [], deep: keeps ? s.deep : [], sourceOf: store.sourceOf(graph), look, far });
+    const r = recall(graph, prompt, { ...store.config, command: store.command, seen: keeps || parts.length ? s.seen : [], deep: keeps ? s.deep : [], sourceOf: store.sourceOf(graph), look, far });
     const old = outdated(h, graph, look, r.chosen?.map((c) => c.knot.id) || []);
     if (old.length) {
       parts.push(old.join('\n'));
@@ -228,8 +272,10 @@ const STEPS = {
     // Agents that do not report the new window get the anchor with the next prompt.
     session.state.pending = agent !== 'claude' && agent !== 'codex';
     count(session.state, 'compactions', 1);
+    const brief = agent === 'claude' ? renderCompactBrief(store.graph()) : '';
+    if (brief) count(session.state, 'briefTokens', estimateTokens(brief));
     session.save();
-    if (agent === 'claude') return renderCompactBrief(store.graph()) || null;
+    if (agent === 'claude') return brief || null;
     return agent === 'codex' ? null : '{}';
   },
 
@@ -245,12 +291,8 @@ const STEPS = {
     const { input, agent, store, session } = h;
     const res = input.tool_response;
     if (agent !== 'claude' || !store.config.fold || input.tool_name !== 'Bash' || !res || typeof res !== 'object' || res.isImage || res.interrupted || typeof res.stdout !== 'string') return null;
-    const f = foldOutput(res.stdout, { ...store.config, command: input.tool_input?.command });
-    if (!f) return null;
-    const id = store.saveBlob(res.stdout);
-    const note = `[musubi: ${f.hidden} of ${f.lines} lines folded. Every line that looks like an error is shown. Full output: ${store.command} show ${id}, or add --grep "<text>"]`;
-    count(session.state, 'foldedTokens', f.before - f.after);
-    session.save();
-    return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: { ...res, stdout: `${f.text}\n${note}` } } });
+    const stdout = store.fold(res.stdout, input.tool_input?.command, session);
+    if (!stdout) return null;
+    return JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: { ...res, stdout } } });
   },
 };

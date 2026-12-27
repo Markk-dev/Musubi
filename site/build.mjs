@@ -18,7 +18,7 @@ const github = `https://github.com/${config.repo}`;
 fs.mkdirSync(path.join(dist, 'fonts'), { recursive: true });
 const put = (f, text) => fs.writeFileSync(path.join(dist, f), text);
 for (const f of fs.readdirSync(path.join(here, 'src/fonts'))) fs.copyFileSync(path.join(here, 'src/fonts', f), path.join(dist, 'fonts', f));
-for (const f of ['style.css', 'apps.css', 'site.js', 'home.js', 'demo.js', 'clawd.js', 'story.js', 'glow.js', 'dither.js']) fs.copyFileSync(path.join(here, 'src', f), path.join(dist, f));
+for (const f of ['style.css', 'apps.css', 'site.js', 'home.js', 'demo.js', 'clawd.js', 'story.js', 'ascii.js']) fs.copyFileSync(path.join(here, 'src', f), path.join(dist, f));
 // The home page runs the same matching code as the tool.
 for (const f of ['core', 'check']) put(`${f}.js`, read(`skills/musubi/scripts/${f}.mjs`).replace(/(from '\.\/(?:core|check))\.mjs'/g, "$1.js'"));
 const { events, sources } = loadGraph();

@@ -25,6 +25,7 @@ export const DEFAULTS = {
   topicTokens: 700, // cap when a prompt asks about a whole topic
   foldTokens: 1500, // command output smaller than this is never folded
   fold: true,
+  archiveTools: false, // opt in to keeping redacted transcript tool text locally
   autoRules: true, // read standing rules out of the user's own prompts
   check: true, // compare records with the code, the conversation and each other
   farTokens: 40000, // a matching record this far back in the window is named again
@@ -61,7 +62,7 @@ export const STOP = new Set(
     'me my need needs now of off ok on one or our out over please she should so some still than that the their them then there these they thing things this those to too up us use used uses using ' +
     'very want wants was we were what when where which while who why will with would yes you your about after again all also any because before between both each few more most no nor not only own ' +
     'same such under until again we\'re it\'s don\'t doesn\'t isn\'t can\'t won\'t i\'m i\'ve you\'re that\'s what\'s there\'s right sure really actually again make makes made making many instead above below back else ' +
-    'zero two three four five six seven eight nine ten').split(/\s+/),
+    'anything something everything zero two three four five six seven eight nine ten').split(/\s+/),
 );
 
 // Terms that name the same idea in software work. A match through a group counts
@@ -111,7 +112,7 @@ const GROUPS = [
 ];
 // Everyday request words. They match, but one of them alone is weak evidence.
 export const PLAIN = new Set(
-  ('add ask begin bit block book call case change check close code command comment commit copy create data day end example extract field file find first fix format function give group ' +
+  ('add ask begin bit block book split call case change check close code command comment commit copy create data day end example extract field file find first fix format function give group ' +
     'heading help hour index key kind last left level line link list load long look message minute mode month move name new next number old open order page part pass point prevent print put ' +
     'question read reason remove rename replace request result return run save second send set show side sort start state stop step string switch tell text time top try turn undo value ' +
     'variable version view wait week word work write wrong year keep stay happen come bring take').split(' ').map((w) => stem(w)),
@@ -123,6 +124,9 @@ export function stem(w) {
   if (w.length <= 3) return w;
   let s = w;
   if (s.endsWith('ies') && s.length > 4) s = s.slice(0, -3) + 'y';
+  // The plural of a word ending in "u" is distinct from a singular
+  // "-us" word like "status". Keep plural component names searchable.
+  else if (/(?:menu|gpu|cpu|sku)s$/.test(s)) s = s.slice(0, -1);
   else if (/(ss|us|is)$/.test(s)) return s;
   else if (/(ches|shes|xes|sses)$/.test(s)) s = s.slice(0, -2);
   else if (s.endsWith('s')) s = s.slice(0, -1);
@@ -148,14 +152,24 @@ const tame = (text, max = 60000) => {
 // Splits camelCase, snake_case and paths, so "billingLedger" matches "ledger".
 // The joined word is kept too, so "GraphQL" matches "graphql".
 export function terms(text) {
+  return tokenize(text);
+}
+
+function tokenize(text, cache) {
   const out = [];
   const add = (w) => {
     if (!STOP.has(w) && (w.length > 1 || /\d/.test(w))) out.push(stem(w));
   };
   for (const word of tame(text).match(/[\p{L}\p{N}]+/gu) || []) {
+    if (cache?.has(word)) {
+      out.push(...cache.get(word));
+      continue;
+    }
+    const from = out.length;
     const parts = word.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').toLowerCase().split(' ');
     if (parts.length > 1) add(parts.join(''));
     parts.forEach(add);
+    if (cache && cache.size < 12000) cache.set(word, out.slice(from));
   }
   return out;
 }
@@ -280,14 +294,15 @@ export function buildIndex(graph) {
   const docs = [];
   const df = new Map();
   const byKey = new Map();
+  const cache = new Map();
   let total = 0;
   for (const k of graph.knots.values()) {
     if (k.status === 'archived') continue;
     const tf = new Map();
     const add = (t, w) => tf.set(t, (tf.get(t) || 0) + w);
-    for (const t of terms(k.text)) add(t, 1);
-    for (const t of terms(k.cord)) add(t, 0.8);
-    for (const key of k.keys) for (const t of new Set(terms(key))) if (!tf.has(t)) add(t, 0.8);
+    for (const t of tokenize(k.text, cache)) add(t, 1);
+    for (const t of tokenize(k.cord, cache)) add(t, 0.8);
+    for (const key of k.keys) for (const t of new Set(tokenize(key, cache))) if (!tf.has(t)) add(t, 0.8);
     for (const t of [...tf.keys()]) {
       const c = CONCEPT.get(t);
       if (c && !tf.has(c)) add(c, 1);
@@ -343,7 +358,9 @@ export function activate(graph, query, opts = {}) {
   for (const t of terms(query)) q.set(t, PLAIN.has(t) ? fit.plain : 1);
   for (const t of [...q.keys()]) {
     const c = CONCEPT.get(t);
-    if (c) q.set(c, Math.max(q.get(c) || 0, fit.group));
+    // A generic verb like "commit" alone is a weak reason to inject
+    // every related concept. Direct matches still score as before.
+    if (c) q.set(c, Math.max(q.get(c) || 0, fit.group * (PLAIN.has(t) ? fit.plain : 1)));
   }
   // Reasons are shown with the words as they were typed.
   const typed = new Map();
@@ -360,7 +377,7 @@ export function activate(graph, query, opts = {}) {
       s += w * idf(t) * ((f * 2.2) / (f + 1.2 * (0.6 + (0.4 * len) / index.avg)));
       hit.push(t);
     }
-    if (s > 0) {
+    if (s > 0 && hit.some((t) => !/^\d+$/.test(t))) {
       raise(R, k.id, 1 - Math.exp(-s / fit.tau));
       note(k.id, hit.some((t) => t[0] !== '~') ? `words ${hit.filter((t) => t[0] !== '~').map((t) => typed.get(t) || t).join(', ')}` : 'related words');
     }
@@ -547,11 +564,22 @@ export function recall(graph, query, opts = {}) {
         short.push(k);
         room -= c;
       }
-      const left = lines.length - short.length;
-      const out = [`Everything this project's memory (musubi) holds on ${cords.join(' and ')}${fresh.length < all.length ? `, apart from ${all.length - fresh.length} already shown` : ''}:`, ...full.map((k) => withNote(k, opts, settled))];
-      if (short.length) out.push(`Shortened: ${short.map((k) => `${k.id} ${headline(k.text)}`).join('; ')}`);
-      if (left) out.push(`${left} more: ${opts.command || 'musubi'} list ${cords[0]}`);
-      return done({ cords, chosen: full.map((knot) => ({ knot, why: [`topic ${knot.cord}`] })), lines: short, ranked: [], text: out.join('\n') });
+      const rows = full.map((k) => withNote(k, opts, settled));
+      const render = () => {
+        const left = fresh.length - full.length - short.length;
+        const out = [`Project memory (musubi) on ${cords.join(' and ')}${fresh.length < all.length ? `, apart from ${all.length - fresh.length} already shown` : ''}:`, ...rows];
+        if (short.length) out.push(`Shortened: ${short.map((k) => `${k.id} ${headline(k.text)}`).join('; ')}`);
+        if (left) out.push(`${left} more: ${opts.command || 'musubi'} list ${cords[0]}`);
+        return out.join('\n');
+      };
+      let text = render();
+      while (estimateTokens(text) > cfg.topicTokens) {
+        if (short.length) short.pop();
+        else if (full.length) { full.pop(); rows.pop(); }
+        else { text = ''; break; }
+        text = render();
+      }
+      return done({ cords, chosen: full.map((knot) => ({ knot, why: [`topic ${knot.cord}`] })), lines: short, ranked: [], text });
     }
   }
 
@@ -568,7 +596,9 @@ export function recall(graph, query, opts = {}) {
     const newer = r.chosen.map((c) => settled.drop.get(c.knot.id)).filter(Boolean);
     r.chosen = near.filter((c) => !c.seen && !settled.drop.has(c.knot.id) && (r.chosen.includes(c) || newer.includes(c.knot.id)));
     if (asksDecision(query)) {
-      unknown = nameless(query, () => index.docs.map((d) => `${d.k.text} ${d.k.cord} ${d.k.keys.join(' ')}`), (w) => index.byKey.has(normKey(w)));
+      unknown = nameless(query, function* () {
+        for (const { k } of index.docs) yield `${k.text} ${k.cord} ${k.keys.join(' ')}`;
+      }, (w) => index.byKey.has(normKey(w)));
       nothing = !unknown.length && !near.length;
       // Notes that only come close make a wrong answer more likely, not less.
       if (unknown.length) r.chosen = r.chosen.filter((c) => c.match >= 0.5).slice(0, 2);
@@ -590,22 +620,49 @@ export function recall(graph, query, opts = {}) {
       quotes.push(q);
     }
   }
+  // Budget the actual rendered text, including evidence, warnings, old
+  // values and headings. The ledger must only include what was delivered.
   const byId = new Map(quotes.map((q) => [q.knot.id, q]));
-  const say = (q) => `  at the time: "${q.said.join(' … ')}"`;
+  const warning = unknown.length || nothing ? `${unknown.length ? `No record covers ${unknown.join(' or ')}` : 'Nothing is on file about this'} (musubi). Say so, unless the code or this conversation shows the answer.` : '';
   const out = [];
+  const chosen = [];
+  const shown = [];
+  const render = () => [...(out.length ? [TITLE, ...out] : []), warning].filter(Boolean).join('\n');
+  const add = (...lines) => {
+    const n = out.length;
+    out.push(...lines);
+    if (estimateTokens(render()) <= cfg.pullTokens) return true;
+    out.length = n;
+    return false;
+  };
+  const say = (q) => `  at the time: "${q.said.join(' … ')}"`;
   for (const c of r.chosen) {
-    out.push(withNote(c.knot, opts, settled));
+    if (!add(withNote(c.knot, opts, settled))) continue;
+    chosen.push(c);
     if (task === 'past') {
       const old = graph.knots.get(c.knot.links.find(([rel]) => rel === 'replaces')?.[1]);
-      if (old) out.push(`  no longer true: ${old.text}`);
+      if (old) add(`  no longer true: ${old.text}`);
     }
-    if (byId.has(c.knot.id)) out.push(say(byId.get(c.knot.id)));
+    const q = byId.get(c.knot.id);
+    if (q && add(say(q))) shown.push(q);
   }
-  for (const q of quotes) if (!r.chosen.some((c) => c.knot.id === q.knot.id)) out.push(q.shown ? `${q.knot.id} ${q.knot.cord}, already shown` : withNote(q.knot, opts, settled), say(q));
-  if (out.length) out.unshift(TITLE);
-  if (back.length) out.push(`Still in force: ${back.map((k) => `${k.id} ${k.type === 'rule' ? k.text : headline(k.text, 16)}`).join('; ')}`);
-  if (unknown.length || nothing) out.push(`${unknown.length ? `No record covers ${unknown.join(' or ')}` : 'Nothing is on file about this'} (musubi). Say so, unless the code or this conversation shows the answer.`);
-  return done({ ...r, quotes, back, nothing: nothing || unknown.length > 0, text: out.join('\n') });
+  for (const q of quotes) {
+    if (r.chosen.some((c) => c.knot.id === q.knot.id)) continue;
+    const line = q.shown ? `${q.knot.id} ${q.knot.cord}, already shown` : withNote(q.knot, opts, settled);
+    if (add(line, say(q))) shown.push(q);
+  }
+  let text = render();
+  if (estimateTokens(text) > cfg.pullTokens) text = '';
+  const reminders = [];
+  for (const k of back) {
+    const line = `${k.id} ${k.type === 'rule' ? k.text : headline(k.text, 16)}`;
+    const next = text + (reminders.length ? '; ' : (text ? '\n' : '') + 'Still in force: ') + line;
+    if (estimateTokens(next) <= cfg.pullTokens) {
+      text = next;
+      reminders.push(k);
+    }
+  }
+  return done({ ...r, chosen, quotes: shown, back: reminders, nothing: nothing || unknown.length > 0, text });
 }
 const TITLE = 'From this project\'s memory (musubi):';
 
@@ -660,7 +717,7 @@ export function renderAnchor(graph, opts = {}) {
   const tasks = all.filter((k) => k.type === 'task');
   const rest = all.filter((k) => k.type !== 'rule' && k.type !== 'task');
   const cords = [...new Set(all.map((k) => k.cord))].sort();
-  const maxChars = cfg.maxChars || Infinity;
+  const maxChars = cfg.maxChars ?? Infinity;
   const fits = (t) => t.length <= maxChars && estimateTokens(t) <= cfg.anchorTokens;
   const tell = (k) => {
     const r = remarks(k, opts, settled);
@@ -670,13 +727,17 @@ export function renderAnchor(graph, opts = {}) {
   const head = 'Project memory (musubi), saved earlier in this project.';
   const look = `To look something up: ${cmd} pull "<question>"`;
 
-  const whole = [head];
-  if (rules.length) whole.push('Rules in force:', ...rules.map(line));
-  if (tasks.length) whole.push('Open tasks:', ...tasks.map(line));
-  if (rest.length) whole.push('On file:', ...rest.map((k) => renderKnot(k) + tell(k)));
-  if (opts.hooked === false) whole.push(look);
-  const text = whole.join('\n');
-  if (fits(text)) return { text, ids: all.map((k) => k.id), short: [], left: 0, full: true };
+  // Even the shortest full line needs an id, a topic and text. Avoid
+  // checking files for thousands of records that cannot reach the window.
+  if (all.length * 3 <= cfg.anchorTokens && all.length * 5 <= maxChars) {
+    const whole = [head];
+    if (rules.length) whole.push('Rules in force:', ...rules.map(line));
+    if (tasks.length) whole.push('Open tasks:', ...tasks.map(line));
+    if (rest.length) whole.push('On file:', ...rest.map((k) => renderKnot(k) + tell(k)));
+    if (opts.hooked === false) whole.push(look);
+    const text = whole.join('\n');
+    if (fits(text)) return { text, ids: all.map((k) => k.id), short: [], left: 0, full: true };
+  }
 
   // Rules and tasks first. They may take up to 70% of the room.
   const worth = (k) => k.imp * k.conf;
@@ -684,6 +745,7 @@ export function renderAnchor(graph, opts = {}) {
   let room = Math.min(cfg.anchorTokens, maxChars / 4) - 110;
   let own = room * 0.7;
   for (const k of [...rules].sort((a, b) => worth(b) - worth(a) || (a.at < b.at ? 1 : -1)).concat([...tasks].reverse())) {
+    if (own < 3) break;
     const c = estimateTokens(line(k)) + 1;
     if (c > own) continue;
     own -= c;
@@ -696,7 +758,8 @@ export function renderAnchor(graph, opts = {}) {
   const rank = (k) => worth(k) + 0.3 / (1 + (newest - +new Date(k.at)) / 864e5 / 45);
   for (const c of cords) room -= estimateTokens(c) + 4;
   const short = new Set();
-  for (const k of [...rest].sort((a, b) => rank(b) - rank(a) || (a.at < b.at ? 1 : -1))) {
+  if (room > 0) for (const k of [...rest].sort((a, b) => rank(b) - rank(a) || (a.at < b.at ? 1 : -1))) {
+    if (room < 2) break;
     const c = estimateTokens(title(k)) + 1.5;
     if (c > room) continue;
     room -= c;
@@ -711,8 +774,13 @@ export function renderAnchor(graph, opts = {}) {
   some(rules, 'Rules in force:');
   some(tasks, 'Open tasks:');
   out.push('Also on file, shortened:');
+  const grouped = new Map();
+  for (const k of rest) {
+    if (!grouped.has(k.cord)) grouped.set(k.cord, []);
+    grouped.get(k.cord).push(k);
+  }
   for (const c of cords) {
-    const mine = rest.filter((k) => k.cord === c);
+    const mine = grouped.get(c) || [];
     if (!mine.length) continue;
     const shown = mine.filter((k) => short.has(k.id));
     const left = mine.filter((k) => !short.has(k.id));
@@ -720,51 +788,139 @@ export function renderAnchor(graph, opts = {}) {
     out.push(`${c}: ${[...shown.map(title), ...(left.length ? [`${left.length} more`] : [])].join('; ')}`);
   }
   out.push(opts.hooked === false ? `Read the full record before you work on one of these topics: ${cmd} pull "<question>"` : `Matching records come in full with each request. ${look}`);
-  return { text: out.join('\n'), ids: [...keep], short: [...short], left: all.length - keep.size - short.size, full: false };
-}
+  const text = out.join('\n');
+  if (fits(text)) return { text, ids: [...keep], short: [...short], left: all.length - keep.size - short.size, full: false };
 
-const clip = (s, n) => {
-  s = String(s).replace(/\s+/g, ' ').trim();
-  return s.length <= n ? s : `${s.slice(0, n - 1).trimEnd()}…`;
-};
-
-// After a compaction, replay only the last stretch of work, word for word.
-export function renderReplay(work, opts = {}) {
-  const cfg = { ...DEFAULTS, ...opts };
-  const blocks = [];
-  const prompts = (work.prompts || []).slice(-3);
-  if (prompts.length) blocks.push(['Last requests, oldest first:', ...prompts.map((p) => `- "${clip(p, 420)}"`)].join('\n'));
-  if (work.files?.length) blocks.push(`Files edited this session: ${work.files.slice(-14).join(', ')}`);
-  if (work.failure) blocks.push(`Last failing command: ${clip(work.failure.command, 160)}\n${clip(work.failure.line, 240)}`);
-  if (work.reply) blocks.push(`End of the last reply: "${clip(work.reply.slice(-700), 600)}"`);
-  let out = '';
-  for (const b of blocks) {
-    const next = out ? `${out}\n${b}` : b;
-    if (estimateTokens(next) > cfg.replayTokens) continue;
-    out = next;
+  // Even topic names alone can overflow a hook. Fall back to complete
+  // rules/tasks with a lookup hint. Only mark lines actually sent as seen.
+  const ids = [];
+  const hint = 'More project records available via ' + cmd + ' pull "<question>"';
+  let compact = '';
+  for (const k of [...rules, ...tasks.slice().reverse()]) {
+    if (ids.length * 3 >= cfg.anchorTokens || compact.length >= maxChars) break;
+    const next = (compact ? compact + '\n' : '') + withNote(k, opts, settled);
+    if (!fits(next)) continue;
+    compact = next;
+    ids.push(k.id);
   }
-  return out && `Where the work stood before the compaction:\n${out}`;
+  const more = (compact ? compact + '\n' : '') + hint;
+  return { text: fits(more) ? more : compact, ids, short: [], left: all.length - ids.length, full: false };
 }
 
-// Handed to the summariser before a compaction. The summary then only has to
-// hold what the graph does not.
-export function renderCompactBrief(graph, opts = {}) {
-  const known = live(graph).sort((a, b) => b.imp - a.imp || (a.at < b.at ? 1 : -1));
-  const out = [
-    'Musubi keeps this project\'s rules, decisions and fixes outside the conversation and adds them back right after compaction, together with the last requests and the list of edited files.',
-    'Write a short summary, about 400 words at most. Cover the step in progress, anything agreed in this conversation that is missing from the list below, open questions, and work that is not finished. Keep exact paths, names, numbers and error text. Leave out what is already on this list:',
-  ];
-  let used = 0;
-  for (const k of known) {
-    const l = `- ${clip(k.text, 110)}`;
-    used += l.length + 1;
-    if (used > (opts.briefChars || 6000)) {
-      out.push('- and older records');
-      break;
+// Keep both ends. Instructions and next steps often follow a long paste.
+export function abridge(text, n) {
+  let s = String(text).replace(/\s+/g, ' ').trim();
+  if (s.length <= n) return s;
+  // Consecutive copies of a sentence in pasted logs add no new evidence.
+  // Keep the first one and mark the omission in the excerpt only.
+  if (/[.!?] /.test(s)) {
+    const parts = s.split(/(?<=[.!?]) /);
+    const unique = [];
+    for (let i = 0; i < parts.length; i++) {
+      if (parts[i] !== parts[i - 1]) unique.push(parts[i]);
+      else if (parts[i] !== parts[i - 2]) unique.push('…');
     }
-    out.push(l);
+    s = unique.join(' ');
+    if (s.length <= n) return s;
   }
-  return known.length ? out.join('\n') : '';
+  const left = Math.floor((n - 3) / 2);
+  return s.slice(0, left).trimEnd() + ' … ' + s.slice(left + 3 - n).trimStart();
+}
+
+// A direct reference beats a shared term. Ties favour the newest file.
+// Read-only paths must match, while a few recent edits help with vague prompts.
+export function selectFiles(files, query, { max = 5, recent = 2 } = {}) {
+  const words = new Set(terms(query).filter((t) => !PLAIN.has(t) && t.length > 2));
+  const keys = new Set(extractKeys(query));
+  const ranked = [...new Set(files)].reverse().map((file, i) => {
+    const name = normKey(file);
+    const base = name.split('/').pop();
+    let score = keys.has(name) ? 20 : keys.has(base) ? 10 : 0;
+    for (const w of new Set(terms(file.replace(/\.\w+$/, '')))) if (words.has(w)) score++;
+    return { file, score, i };
+  });
+  const matched = ranked.some((f) => f.score > 0);
+  return ranked.filter((f) => f.score || (!matched && f.i < recent)).sort((a, b) => b.score - a.score || a.i - b.i).slice(0, max).map((f) => f.file);
+}
+
+// Pack complete, labelled items by priority. Never let a long list evict
+// the latest request or failure. The cap includes headers and separators.
+export function renderReplay(work, opts = {}) {
+  const cap = opts.replayTokens ?? DEFAULTS.replayTokens;
+  const prompts = [...new Set([...(work.prompts || [])].reverse().filter(Boolean))];
+  const refs = new Map((work.prompts || []).map((p, i) => [p, work.promptBlobs?.[i]]));
+  if (work.firstBlob) refs.set(work.first, work.firstBlob);
+  const first = work.first || prompts.at(-1);
+  const failure = work.failure;
+  const query = [opts.focus, failure?.command, failure?.line, ...prompts.slice(0, 3)].join(' ');
+  const blocks = [];
+  const expand = [];
+  const add = (line) => {
+    if (!line || estimateTokens([...blocks, line].join('\n')) > cap) return false;
+    blocks.push(line);
+    return true;
+  };
+  const quote = (label, value, length, blob) => {
+    if (!value) return;
+    for (let n = length; n >= 24; n = Math.floor(n / 2)) {
+      const line = label + ' ' + JSON.stringify(abridge(value, n));
+      if ((blob && add(line + ' [show ' + blob + ']')) || add(line)) {
+        // A standalone handoff has no host summary to supply omitted
+        // constraints. Offer longer excerpts after all priorities have fit.
+        if (opts.expandRequests && label.includes('request') && value.length > n) {
+          const link = blob && blocks.at(-1).endsWith(']') ? ' [show ' + blob + ']' : '';
+          expand.push([blocks.length - 1, label, value, link]);
+        }
+        break;
+      }
+    }
+  };
+  quote('Latest request', prompts[0], 360, refs.get(prompts[0]));
+  if (failure) {
+    quote('Last failing command', failure.command, 160);
+    quote('Diagnostic', failure.line, 240);
+  }
+  // Keep recent diagnostic references across repeated compactions. If the
+  // budget is tight, drop the oldest references first.
+  const recent = (work.diagnostics || []).slice(-4).map(({ blob, codes }) =>
+    codes.join(', ') + ' [show ' + blob + ']');
+  while (recent.length && !add('Past diagnostic IDs (oldest first, may be resolved) ' + recent.join(' | '))) recent.shift();
+  if (prompts[1] && prompts[1] !== first) quote('Previous request', prompts[1], 240, refs.get(prompts[1]));
+  const edits = selectFiles(work.files || [], query);
+  const reads = selectFiles((work.reads || []).filter((f) => !edits.includes(f)), query, { max: 2, recent: 0 });
+  for (const [label, paths] of [['Edited', edits], ['Read', reads]]) {
+    while (paths.length && !add(label + ' ' + paths.map((f) => JSON.stringify(f)).join(', '))) paths.pop();
+  }
+  if (first && first !== prompts[0]) quote('Original request (may be superseded)', first, 180, refs.get(first));
+  // Save lines are already in the project memory.
+  const reply = work.reply?.replace(/^\s*musubi:.*$/gim, '').trim();
+  quote('Previous reply', reply, 240, work.replyBlob);
+  if (prompts[2] !== first) quote('Earlier request', prompts[2], 180, refs.get(prompts[2]));
+  // A rule already printed in full or a repeated response format can crowd
+  // out the original contract. Reuse only text that actually made it in.
+  const rules = new Set(opts.printedRules || []);
+  const included = [];
+  for (const [index, label, value, link] of expand) {
+    const previous = blocks[index];
+    const parts = value.split(/(?<=[.!?])\s+/);
+    let end = parts.length;
+    for (const later of included) {
+      let n = 0;
+      while (n < Math.min(parts.length, later.length) && parts.at(-1 - n) === later.at(-1 - n)) n++;
+      if (n >= 2) end = Math.min(end, parts.length - n);
+    }
+    const unique = parts.slice(0, end).filter((part) => !rules.has(part)).join(' ');
+    blocks[index] = label + ' ' + JSON.stringify(unique || value) + link;
+    if (estimateTokens(blocks.join('\n')) > cap) blocks[index] = previous;
+    else included.push(parts);
+  }
+  return blocks.join('\n');
+}
+
+// The host already sees the full window. Echoing the log here spends input
+// tokens again and can tell the summarizer to omit facts that won't fit later.
+export function renderCompactBrief(graph) {
+  return graph.knots.size ? 'Musubi keeps project records separately. In 300 words or fewer, preserve active goals, latest corrections, constraints, open questions, exact paths, failures, unsaved decisions and next steps. Skip repeated logs.' : '';
 }
 
 /* ----------------------------------------------------------------- capture */
@@ -857,7 +1013,7 @@ const numbers = (s) => (s.match(/\d+/g) || []).join(',');
 
 /* ----------------------------------------------------------------- folding */
 
-const BAD = /\b(?:error|errors|failed|failure|failures|fail|exception|traceback|panic|fatal|assert(?:ion)?(?:error)?|segfault|undefined reference|cannot find|not found|denied|unresolved|conflict)\b|\bnot ok\b|\bE[A-Z]{5,}\b|\bTS\d{4}\b|[✗✘×❌]/i;
+const BAD = /\b(?:[\w.]+(?:Error|Exception)|error|errors|failed|failure|failures|fail|exception|traceback|panic|fatal|assert(?:ion)?(?:error)?|segfault|undefined reference|cannot find|not found|denied|unresolved|conflict)\b|\bnot ok\b|\bTS\d{4}\b|[✗✘×❌]/i;
 const WARN = /\bwarn(?:ing)?s?\b|⚠/i;
 const CLEAN = /\b0 (?:errors?|failed|failures?|warnings?)\b|\bno (?:errors?|failures?)\b/gi;
 // Commands whose output the agent asked to read word for word.
@@ -879,13 +1035,24 @@ export function foldOutput(output, opts = {}) {
   mark(lines.length - 25, lines.length - 1);
   const shape = (l) => l.replace(/[0-9a-f]{7,}|\d+(?:\.\d+)?/gi, '#').replace(/(?:[\w.@-]+[\\/])+[\w.@-]+/g, '/').trim();
   const warned = new Map();
+  const codes = new Set();
   let bad = 0;
   lines.forEach((l, i) => {
     const text = l.replace(CLEAN, '');
-    if (BAD.test(text)) {
+    const error = BAD.test(text) || /\bE[A-Z]{4,}\b/.test(text);
+    const warning = WARN.test(text);
+    // Store short diagnostic identifiers only. Arbitrary command output must
+    // never become a project rule or a future instruction.
+    if ((error || warning) && codes.size < 8) {
+      for (const [code] of redact(text).matchAll(/\b(?:[A-Z][A-Z_]{1,15}[-_]?\d{2,8}|E[A-Z]{4,22})\b/g)) {
+        codes.add(code);
+        if (codes.size === 8) break;
+      }
+    }
+    if (error) {
       bad++;
       mark(i - 1, i + 3);
-    } else if (WARN.test(text)) {
+    } else if (warning) {
       const s = shape(l);
       warned.set(s, (warned.get(s) || 0) + 1);
       if (warned.get(s) <= 2) mark(i, i + 1);
@@ -919,5 +1086,5 @@ export function foldOutput(output, opts = {}) {
   const text = out.join('\n');
   const after = estimateTokens(text);
   if (after > before * 0.6) return null;
-  return { text, before, after, lines: lines.length, hidden, bad };
+  return { text, before, after, lines: lines.length, hidden, bad, codes: [...codes] };
 }

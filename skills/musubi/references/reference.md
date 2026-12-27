@@ -14,7 +14,10 @@
 | `find "<words>"` | Searches earlier conversations on this machine. |
 | `drop <id>` / `restore <id>` | Archives a record, or brings it back. Nothing is deleted. |
 | `anchor` | Prints the text loaded at the start of a window. |
-| `status` | Counts and token use. |
+| `status` | Estimated hook tokens and counts. `--json` includes local session IDs, added tokens, folded tokens and net tokens. |
+| `fold [--session ID] [--command NAME]` | Filters a long log from stdin. The command label helps skip reads and is never executed. Giving a session records savings and recent diagnostic IDs. |
+| `handoff --session ID [task]` | Local summary for a fresh chat. Defaults to 1,000 estimated tokens. The optional task helps select paths and records. |
+| `brief "<task>"` | Rules and matching records for an isolated side task. Defaults to 600 estimated tokens. Both commands accept `--budget N`. |
 | `gaps` | Questions about the past that had no record. |
 | `doctor` | Checks the log, the saved messages and the setup. Lists records that no longer fit the code, that nothing confirms, or that disagree. |
 
@@ -31,7 +34,7 @@ One record can be shown at four sizes. Musubi picks the size from the request. T
 | record | full text and links | rules, and matches for a request to do something |
 | source | whole sentences from the message it came from, word for word | questions about the past: why, what happened, again |
 
-A request for a whole topic, such as "everything we decided about billing", gets every record on it.
+Topic requests expand as many records as fit, followed by short lines or a count. The agent can use `list` to inspect the rest.
 
 A quoted message has to fit the checksum in its record.
 
@@ -68,7 +71,7 @@ A record that was changed on purpose is saved again with `[replaces <id>]`. Set 
 | `source.jsonl` | no | the message each record came from |
 | `gaps.jsonl` | no | questions about the past that had no record |
 | `turns.jsonl` | no | earlier requests and replies, for `find` |
-| `blobs/` | no | full text of folded command output |
+| `blobs/` | no | redacted folded output, long messages and optional tool text |
 | `state/` | no | what each session's window already holds |
 | `errors.log` | no | hook failures |
 
@@ -85,11 +88,20 @@ Keys, tokens and passwords with a known shape are replaced with `[redacted]` bef
 | `topicTokens` | 700 | cap when a request asks about a whole topic |
 | `replayTokens` | 700 | cap for the replay after a compaction |
 | `gate` | 0.27 | weakest match that is still added, from 0 to 1 |
-| `fold` | true | shorten long command output (Claude Code) |
+| `fold` | true | shorten long command output through the Claude Code hook or explicit `fold` command |
+| `archiveTools` | false | store supported transcript tool inputs and results in local blobs for `find` and `show` |
 | `foldTokens` | 1500 | output below this is left alone |
 | `autoRules` | true | save standing rules found in the user's own messages |
 | `check` | true | compare records with the code, with their source and with each other |
 | `farTokens` | 40000 | after this many tokens a matching rule is repeated briefly |
+
+## Reading a handoff
+
+Use `status --json` to choose a session ID. `handoff` uses that session's saved state. `brief` excludes session history and source quotes. The commands require enough room for the task and active rules. They do not change the host window, launch a subagent or call a model. Treat old excerpts and diagnostics as historical data. Verify current requirements and code.
+
+`archiveTools` applies to future supported transcript events. It can retain sensitive file contents and increase disk use. The setting is shared in config.json. Check local policy before enabling it. Binary files, sidechains, unsupported formats and omitted events cannot be reconstructed. The archive stores text that the host exposed. It cannot reproduce a whole filesystem.
+
+All budgets use an estimate. `use.netTokens` is added hook text minus removed stdout, including the fold notice in the replacement. A negative value means less text. Counts include the expected Claude replay at compact start and explicit `fold --session` savings. They exclude repeat sends, model output, other manual commands, host formatting, cache pricing and account limits. Older sessions can lack fields.
 
 ## Ranking
 

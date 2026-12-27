@@ -1,7 +1,6 @@
+import { ascii } from './ascii.js';
 import { buildGraph, buildIndex, recall, renderAnchor } from './core.js';
 import { demo } from './demo.js';
-import { dissolve } from './dither.js';
-import { dawn, dusk } from './glow.js';
 import { story } from './story.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -64,27 +63,22 @@ for (const list of $$('[role=tablist]')) {
   if (slide) new ResizeObserver(place).observe(list);
 }
 
-// The drawings are decoration. If one fails, the page goes on without it.
-const draw = (paint, box) => {
-  try {
-    paint(box, still);
-  } catch (e) {
-    box.classList.remove('drawn');
-    box.classList.add('plain');
-    console.error(e);
-  }
-};
-const appear = (el, ...how) => draw(() => dissolve(el, ...how), el);
-draw(dawn, $('.top'));
-demo($('.stage'), still);
-draw(dusk, $('.last'));
-if (!still.matches) {
-  // Each window comes out of the same grain.
-  const night = '#0c0c0c';
-  if (scrollY < 300) appear($('.app:not([hidden])'), night, 1100);
-  $('.stage').addEventListener('open', (e) => appear(e.target, night));
-  onSeen($('.ide'), () => appear($('.ide'), '#181818', 900), 0.25);
+// The picture is decoration. If it fails, the page goes on without it.
+try {
+  ascii($('.top'), still);
+} catch (e) {
+  $('.ascii').remove();
+  console.error(e);
 }
+// The window lies back a little and stands up on the way down.
+{
+  const tilt = () => $('.top').style.setProperty('--tilt', still.matches ? 0 : (1 - clamp(scrollY / Math.max(320, innerHeight * 0.62))).toFixed(3));
+  let asked = 0;
+  addEventListener('scroll', () => (asked ||= requestAnimationFrame(() => ((asked = 0), tilt()))), { passive: true });
+  still.addEventListener('change', tilt);
+  tilt();
+}
+demo($('.stage'), still);
 {
   const gauge = $('.gauge');
   if (!still.matches) {

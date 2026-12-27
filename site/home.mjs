@@ -123,7 +123,7 @@ export { TRIES };
 export function home({ config, github }) {
   const skill = `npx skills add ${config.repo}`;
   return `
-<div class="top dark"><div class="dawn" aria-hidden="true"><canvas></canvas></div><canvas class="glow" aria-hidden="true"></canvas><section class="hero"><h1>${['Small window.', 'Long memory.'].map((l, j) => `<span class="ln-up">${l.split(' ').map((w, i) => `<span style="--i:${j * 2 + i}">${w}</span>`).join(' ')}</span>`).join('<br>')}</h1>
+<div class="top dark"><section class="hero"><canvas class="ascii" aria-hidden="true"></canvas><h1>${['Small window.', 'Long memory.'].map((l, j) => `<span class="ln-up">${l.split(' ').map((w, i) => `<span style="--i:${j * 2 + i}">${w}</span>`).join(' ')}</span>`).join('<br>')}</h1>
 <p>Musubi ties your project's decisions into a memory that your coding agent keeps through every compaction.</p>
 <div class="act">${cmd(skill)}</div></section>
 ${stage()}</div>
@@ -134,7 +134,7 @@ ${ask()}
 ${research()}
 ${install(config)}
 <section class="faq" aria-labelledby="faq-h"><div class="wrap"><h2 id="faq-h">Questions</h2><div>${FAQ.map(([q, a]) => `<details><summary>${q}${icon('plus')}</summary><div><p>${inline(a)}</p></div></details>`).join('')}</div></div></section>
-<section class="last dark" aria-labelledby="last-h"><canvas aria-hidden="true"></canvas><h2 id="last-h" class="vh">Install Musubi</h2>
+<section class="last dark" aria-labelledby="last-h"><h2 id="last-h" class="vh">Install Musubi</h2>
 <button type="button" class="copy giant" data-copy="${esc(skill)}" aria-label="Copy the command: ${esc(skill)}"><code>npx skills add <br>${esc(config.repo)}<i class="caret"></i></code><span>${icon('copy')}${icon('done', 'ok')}<b data-idle="Copy">Copy</b></span></button>
 <a href="${github}">See the code ${icon('out')}</a></section>`;
 }

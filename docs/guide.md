@@ -51,7 +51,7 @@ npx getmusubi list
 
 ## Make the window smaller
 
-This is where the saving comes from. Every request sends the whole window again, so a window a quarter of the size costs about a quarter as much.
+Smaller windows can reduce repeated input. Savings depend on cache pricing, output, and how much the host summarizes and reopens. Musubi adds some text to each window.
 
 In Claude Code, type:
 
@@ -61,7 +61,35 @@ In Claude Code, type:
 
 100K is the smallest setting. In Codex, set `model_auto_compact_token_limit` in `config.toml`. Other agents have their own settings.
 
-Without Musubi, a small window means that the agent forgets more often. With it, the records come back after every compaction, along with your last requests, the files edited so far and the command that still fails.
+Musubi can supply saved records and excerpts after compaction. The host still decides when to compact and how to write the summary. A smaller window can also increase the number of summaries and file reads.
+
+## Start a fresh chat
+
+Use the installed script in the project root. Substitute the local session ID printed by the first command. For a Claude-only install, use `.claude` in place of `.agents`.
+
+```sh
+node .agents/skills/musubi/scripts/musubi.mjs status --json
+node .agents/skills/musubi/scripts/musubi.mjs handoff --session ID "finish the importer" --budget 1000
+node .agents/skills/musubi/scripts/musubi.mjs brief "review billing retries" --budget 600
+```
+
+The handoff builds a summary locally from the last saved session state and matching records. Run it outside the exhausted chat or from a new window. Select the session explicitly to avoid mixing conversations. Long messages have local `show` references. Use `find` to search for missing details. File paths point to current files, which may have changed.
+
+Use the brief for a side task when the host supports delegation. It includes the task, rules and matching records. It omits conversation history. The parent agent should check the findings and decide which to keep. Musubi does not start agents. Separate agents can increase total usage.
+
+The token counts in `status` estimate direct hook text and savings from `fold --session`. They exclude model output, other manual commands, repeated input and caching. A negative net count means less text, and a positive one means more.
+
+## Shorten a successful test log
+
+In Codex, filter a long log before it enters the conversation. Once the log is in the window the tokens have already been sent. This PowerShell example uses a successful run saved to a local UTF-8 text file. Keep failures, stderr and the test command's exit code intact. Use a private location for the raw file and substitute the intended session ID.
+
+```powershell
+Get-Content -Raw .\test.log | node .agents/skills/musubi/scripts/musubi.mjs fold --session ID --command "npm test"
+```
+
+The command name is a label. The filter reads stdin and prints a shorter log when it can save space. Only send the filtered version. Claude Code can already do this through the Bash hook. Avoid filtering twice.
+
+A receipt points to a local copy with best-effort redaction. Review logs before sharing them. With a session ID, up to eight diagnostic identifiers per log from the last four distinct folded logs with codes can appear in a handoff if they fit. They can be stale. Inspect the original for missing warnings. Set `fold` to false in `.musubi/config.json` to disable both paths.
 
 ## Save a record
 
@@ -100,9 +128,9 @@ A record is kept at four sizes, and the request decides which one is used.
 | --- | --- |
 | "add a refund button" | the matching records in full |
 | "why did we drop GraphQL?" | the record, and sentences from the message it came from |
-| "everything we decided about billing" | every record on that topic |
+| "everything we decided about billing" | as much of the topic as fits, then a count |
 
-The rest of the memory stays in the window as short lines. Each one ends with … when something was left out.
+Other records may have a short line or only a count. Use `list` or `pull` for missing details.
 
 Quotes are word for word. The messages stay on your machine, so a teammate who pulls the repository gets the record without the quote.
 
@@ -152,7 +180,8 @@ A wrong memory is worse than none, so records are checked before the agent sees 
 Everything stays in your project. Musubi makes no network requests.
 
 - `log.jsonl` and `config.json` are meant for git, so your team shares one memory. Two branches that both add records merge without a conflict.
-- Conversation text, folded output and session state stay on your machine. The `.gitignore` inside `.musubi` takes care of that.
+- The local archive stores supported chat text, including long turns, folded output and session state. `.musubi/.gitignore` excludes these files from normal commits. Redaction is best effort. Review data before sharing a project folder.
+- `archiveTools` defaults to `false`. Enabling it in the shared settings also keeps supported transcript tool inputs and results from future events as local text. This may include sensitive file contents and large logs. Locate them with `find`, then inspect selected lines using `show ID --grep "words"`.
 - Keys and passwords in common formats are replaced with `[redacted]` before anything is written. This does not catch every secret, so read `log.jsonl` before you commit it.
 
 ## If something looks wrong

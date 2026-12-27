@@ -1,5 +1,5 @@
 // One long working session, replayed under different window settings.
-//   node bench/session.mjs [--write]
+//   node bench/session.mjs [--write] [--sensitivity]
 //
 // The session is generated: 240 requests from the user and a million tokens of
 // new text (prompts, replies, tool output). No model runs here. What is counted
@@ -7,7 +7,7 @@
 // needs them. Musubi's own text comes from the real code.
 import fs from 'node:fs';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
-import { DEFAULTS, buildGraph, estimateTokens, live, recall, renderAnchor, renderKnot, renderReplay } from '../skills/musubi/scripts/core.mjs';
+import { DEFAULTS, buildGraph, estimateTokens, live, recall, renderAnchor, renderCompactBrief, renderKnot, renderReplay } from '../skills/musubi/scripts/core.mjs';
 import { HOW, LATER } from '../skills/musubi/scripts/hooks.mjs';
 import { truth } from './truth.mjs';
 import { PROBES } from './memory.mjs';
@@ -19,7 +19,7 @@ export const ASSUME = {
   requests: 240,
   work: 1_000_000, // tokens of new text over the session
   system: 20_000, // system prompt and tool definitions, the same for all
-  margin: 33_000, // Claude Code compacts this far below the window setting
+  margin: 33_000, // fixed reserve for this simulation
   summary: 3_000, // a compaction summary, the same with and without Musubi
   reread: 8_000, // files the agent opens again after each compaction
   read: 0.1, // price of a cached input token, next to a fresh one
@@ -72,7 +72,7 @@ export function makeSession(seed = 7) {
 
 export function replay(session, setup) {
   const A = ASSUME;
-  const r = { id: setup.id, name: setup.name, window: setup.window, calls: 0, sent: 0, fresh: 0, cached: 0, output: 0, compactions: 0, peak: 0, own: 0, again: 0, full: 0, line: 0, need: 0, trace: [] };
+  const r = { id: setup.id, name: setup.name, window: setup.window, calls: 0, sent: 0, fresh: 0, cached: 0, output: 0, compactions: 0, peak: 0, own: 0, brief: 0, again: 0, full: 0, line: 0, need: 0, trace: [] };
   const events = [];
   let graph = buildGraph(events);
   let has = new Set(); // records in the window in full
@@ -85,11 +85,13 @@ export function replay(session, setup) {
   const add = (n) => ((size += n), (unread += n));
   const open = (after) => {
     if (!setup.musubi) return;
-    const a = renderAnchor(graph);
+    const a = renderAnchor(graph, { anchorTokens: setup.cap ?? DEFAULTS.anchorTokens });
     has = new Set(a.ids);
     short = new Set(a.short);
     at = new Map(a.ids.map((id) => [id, size]));
-    const n = estimateTokens(a.text) + A.how + (after ? A.later : 0) + (after ? estimateTokens(renderReplay({ prompts, files: ['src/server/routes/bookings.ts', 'src/lib/schemas/booking.ts'], reply: 'x '.repeat(300) })) : 0);
+    const anchor = [a.text, after ? LATER + ' ' + HOW : HOW].filter(Boolean).join('\n\n');
+    const work = after ? renderReplay({ first: prompts[0], prompts: prompts.slice(-6), files: ['src/server/routes/bookings.ts', 'src/lib/schemas/booking.ts'], reply: 'x '.repeat(300) }) : '';
+    const n = estimateTokens(anchor) + estimateTokens(work);
     r.own += n;
     add(n);
   };
@@ -106,14 +108,22 @@ export function replay(session, setup) {
   };
   const room = () => {
     if (size < setup.window - A.margin) return;
-    call(A.summary); // the summary is written from the full window
+    if (setup.musubi && !setup.local) {
+      const n = estimateTokens(renderCompactBrief(graph));
+      r.brief += n;
+      r.own += n;
+      add(n);
+    }
+    if (!setup.local) call(A.summary); // the host reads the full window
     r.compactions++;
     size = A.system;
-    unread = 0; // the system prompt stays cached
+    unread = setup.cold ? A.system : 0; // test losing the system cache on fresh threads
     has = new Set();
     short = new Set();
     deep = new Set();
-    add(A.summary);
+    // Sensitivity only. Charge a local handoff its full budget plus the
+    // regular anchor and replay. Give it no additional recall credit.
+    add(setup.local || A.summary);
     open(true);
     call(150); // one more round trip to open those files
     add(A.reread);
@@ -126,6 +136,7 @@ export function replay(session, setup) {
     if (setup.musubi) {
       const got = recall(graph, t.prompt, { seen: has, deep, now: '2026-12-20', sourceOf: (id) => session.sources[id], far: (id) => size - (at.get(id) ?? size) > DEFAULTS.farTokens });
       for (const c of got.chosen) has.add(c.knot.id);
+      for (const k of got.lines) short.add(k.id);
       for (const c of got.quotes) has.add(c.knot.id), deep.add(c.knot.id);
       for (const k of [...got.chosen.map((c) => c.knot), ...got.quotes.map((c) => c.knot), ...(got.back || [])]) at.set(k.id, size);
       r.again += got.back?.length || 0;
@@ -133,6 +144,7 @@ export function replay(session, setup) {
       r.own += n;
       add(n);
     }
+    // Count just before the first model call for this request.
     for (const id of t.need) {
       r.need++;
       if (has.has(id)) r.full++;
@@ -184,6 +196,17 @@ const spread = (await others).flat();
 const range = (k) => [Math.min(...spread.map((s) => s[k])), Math.max(...spread.map((s) => s[k]))];
 const ranges = Object.fromEntries(['cost', 'sent', 'over', 'full', 'small', 'base'].map((k) => [k, range(k)]));
 console.log('over 12 other sessions, lowest and highest:', Object.entries(ranges).map(([k, v]) => `${k} ${v.map(pct).join(' to ')}`).join('; '));
+
+if (process.argv.includes('--sensitivity')) {
+  const plain = rows.find((r) => r.id === 'small');
+  const memory = SETUPS.find((s) => s.id === 'musubi');
+  console.log('100K sensitivity vs 100K alone. Local assumes a 1K handoff instead of a model summary, same rereads.');
+  for (const variant of [{ cap: 2000 }, { cap: 800 }, { cap: 0 }, { local: 1000 }, { local: 1000, cold: true }]) {
+    const r = replay(session, { ...memory, ...variant });
+    console.log(JSON.stringify(variant), 'weighted change', ((r.cost / plain.cost - 1) * 100).toFixed(2) + '%',
+      'full', r.full + '/' + r.need, 'resets', r.compactions, 'sent', r.sent, 'output', r.output);
+  }
+}
 
 if (process.argv.includes('--write')) {
   // The chart needs a few hundred points, not every call.
