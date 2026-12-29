@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { WIDTH, svgPath } from '../site/src/knot.js';
 import { facts } from '../bench/report.mjs';
@@ -10,7 +11,7 @@ import { facts } from '../bench/report.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dist = path.join(root, 'site/dist');
 const built = spawnSync(process.execPath, ['site/build.mjs'], { cwd: root, encoding: 'utf8' });
-const pages = ['index.html', 'docs.html', 'benchmarks.html', 'research.html', 'changelog.html'];
+const pages = ['index.html', 'docs.html', 'benchmarks.html', 'live-benchmark.html', 'usage-audit.html', 'research.html', 'changelog.html'];
 const read = (f) => fs.readFileSync(path.join(dist, f), 'utf8');
 
 test('the knot is six pieces that never touch, on a level cord', () => {
@@ -48,6 +49,31 @@ test('the site builds, and every link and file on it exists', () => {
     assert.equal(html.match(/<h1/g).length, 1, p);
     assert.doesNotMatch(html, /undefined|NaN|\[object/, p);
   }
+});
+
+test('the local preview serves generated pages and worker modules', { timeout: 12000 }, async (t) => {
+  const server = spawn(process.execPath, ['site/serve.mjs'], {
+    cwd: root, env: { ...process.env, PORT: '0' }, windowsHide: true,
+  });
+  t.after(() => server.kill());
+  const [line] = await once(server.stdout, 'data');
+  const url = line.toString().trim().replace('localhost', '127.0.0.1');
+  for (const [name, type] of [['', 'text/html'], ['live-benchmark.html', 'text/html'], ['terrain-worker.js', 'text/javascript']]) {
+    const response = await fetch(url + '/' + name);
+    assert.equal(response.status, 200, name);
+    assert.ok(response.headers.get('content-type').startsWith(type));
+    assert.ok((await response.text()).length > 200);
+  }
+});
+
+test('live counts and simulated costs are in separate reports', () => {
+  const live = read('live-benchmark.html');
+  assert.match(live, /Memory alone added 6\.35%/);
+  assert.match(live, /35,512/);
+  assert.match(live, /37,767/);
+  assert.match(live, /6,963/);
+  assert.match(read('benchmarks.html'), /session is a simulation/);
+  assert.match(read('usage-audit.html'), /1\.6% extra/);
 });
 
 test('the landing page shows the measured numbers', () => {
@@ -100,51 +126,33 @@ test('every script the page loads is there', () => {
 test('the opening has one command, and the board has four measures', () => {
   const html = read('index.html');
   const hero = html.slice(html.indexOf('<section class="hero"'), html.indexOf('<section class="stage"'));
-  assert.equal(hero.match(/<(?:button|a)\b/g).length, 1);
+  assert.equal(hero.match(/data-copy="npx skills add [^"]+"/g).length, 1);
+  assert.match(hero, /href="changelog.html" class="release"/);
   assert.deepEqual([...html.matchAll(/id="t-v-(\w+)"/g)].map((m) => m[1]), ['kept', 'cost', 'sent', 'time']);
 });
 
-test('the opening has one picture, in letters, and the page has no other', async () => {
+test('the dithered landscape leaves space for the headline at all three depths', async () => {
   const html = read('index.html');
   assert.equal(html.match(/<canvas/g).length, 1);
-  assert.match(html, /<section class="hero"><canvas class="ascii" aria-hidden="true">/);
-  // A stand-in for the browser's canvas that notes what is drawn.
-  const drawn = [];
-  const pen = { fillText() {}, clearRect() {}, drawImage: (...a) => drawn.push(a) };
-  globalThis.document = { createElement: () => ({ getContext: () => pen }) };
-  globalThis.devicePixelRatio = 1.25;
-  const { TONES, sheet, hill } = await import('../site/src/ascii.js');
-  const canvas = { style: {}, getContext: () => pen };
-  const s = sheet(canvas);
-  s.fit(1200, 176);
-  const at = { x: 600, wide: 550, high: 180 };
-  const row = (y) => s.lum.slice(y * s.cols, (y + 1) * s.cols).reduce((n, v) => n + v, 0) / s.cols;
-  for (const time of [0, 7, 40, 300]) {
-    hill(s, time, at);
-    assert.ok(s.lum.every((v) => v >= 0 && v < 1.1));
-    assert.ok(row(s.rows - 2) + row(s.rows - 3) > 2 * row(1), `${time}`);
-    assert.ok(s.lum.filter((v) => v > 0.8).length < s.lum.length * 0.06, 'never a bright patch');
+  assert.match(html, /aria-hidden="true"><canvas class="terrain">/);
+  const { landscape } = await import('../site/src/terrain.js');
+  const w = 180, h = 88;
+  const plates = [0, 1, 2].map(i => landscape(w, h, i));
+  for (const [layer, plate] of plates.entries()) {
+    assert.equal(plate.length, w * h);
+    assert.ok(plate.every(v => v >= 0 && v <= 1.01));
+    assert.deepEqual(plate, landscape(w, h, layer));
+    assert.ok(!plate.slice(0, w).some(Boolean), 'the sky is clear');
+    const left = plate.filter((v, i) => v && i % w < 30).length;
+    const centre = plate.filter((v, i) => v && i % w >= 75 && i % w < 105).length;
+    assert.ok(left > centre && centre > 0);
+    assert.notDeepEqual(plate, plates[(layer + 1) % plates.length]);
   }
-  s.show();
-  assert.ok(drawn.length > 200);
-  drawn.length = 0;
-  s.show();
-  assert.equal(drawn.length, 0, 'letters that stay are not drawn again');
-  hill(s, 7, at, 0);
-  assert.ok(s.lum.filter((v) => v > 0).length < s.lum.length * 0.02, 'before it comes in there is only black');
-  // Black and white: every tone is a plain grey, and darker than the text.
-  for (const t of TONES) assert.match(t, /^#([0-9a-f]{2})\1\1$/);
-  assert.ok(parseInt(TONES.at(-1).slice(1, 3), 16) < 0xa0);
-  // A page in a hidden pane has no size yet.
-  s.fit(0, 0);
-  assert.ok(canvas.width > 0 && canvas.height > 0);
-  delete globalThis.document;
-  delete globalThis.devicePixelRatio;
 });
 
 test('the four depths play by themselves and have nothing to click', () => {
   const html = read('index.html');
-  const part = html.slice(html.indexOf('<section class="depths"'), html.indexOf('<section class="query'));
+  const part = html.slice(html.indexOf('<section class="depths"'), html.indexOf('id="playground"'));
   assert.doesNotMatch(part, /role="tab"|<a /);
   assert.equal(part.match(/<button/g).length, 1); // only the hidden one that pauses it, for the keyboard
   assert.equal(part.match(/class="keys"/g).length, 1);
@@ -198,9 +206,10 @@ test('a record card stays inside its column', () => {
 });
 
 test('a drawing that fails never hides the page', () => {
-  // Black, white and the picture's place come from the style sheet, not from a script.
-  assert.match(read('style.css'), /\.gauge::before \{ content: ""; [^}]*background: #fafafa; \}/);
-  assert.match(read('home.js'), /try \{\s+ascii\(\$\('\.top'\), still\);\s+\} catch/);
+  assert.match(read('home.css'), /\.landscape\s*\{[^}]*position: absolute/);
+  assert.match(read('home.js'), /try \{\s+terrain\(\$\('\.terrain'\), still\);\s+\} catch/);
+  assert.ok(read('home.js').includes("$('.terrain')?.remove()"));
+  assert.match(read('index.html'), /<h1><span>Small window\./);
 });
 
 test('the old name appears only where it explains the change', () => {
@@ -208,7 +217,22 @@ test('the old name appears only where it explains the change', () => {
   assert.match(read('changelog.html'), /Khipu is now called Musubi/);
 });
 
-test('corners are square everywhere', () => {
-  const css = read('style.css');
-  assert.deepEqual([...css.matchAll(/border-radius:\s*([^;}]+)/g)].map((m) => m[1].trim()), ['0']);
+test('the feature strip has five independent links and controls for motion', () => {
+  const html = read('index.html');
+  const features = html.slice(html.indexOf('id="features"'), html.indexOf('<section class="story"'));
+  assert.equal(features.match(/<a class="mechanism" href="/g).length, 5);
+  assert.match(features, /class="roll-pause"/);
+  for (const direction of [-1, 1]) assert.ok(features.includes('data-move="' + direction + '"'));
+  assert.match(read('motion.js'), /still.matches/);
+  assert.match(read('frame.css'), /@media \(prefers-reduced-motion:no-preference\)\s*\{\s*@view-transition/);
+});
+
+test('the install command and navigation are available across all pages', () => {
+  const command = read('index.html').match(/data-copy="npx skills add [^"]+"/)[0];
+  for (const p of pages) {
+    const html = read(p);
+    assert.equal(html.match(/class="drop"/g).length, 3);
+    assert.ok(html.slice(html.indexOf('<footer')).includes(command));
+    assert.ok(html.includes('class="menu"'));
+  }
 });

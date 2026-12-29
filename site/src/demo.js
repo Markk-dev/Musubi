@@ -284,13 +284,16 @@ export function demo(stage, still) {
   };
   // Without motion the first request is shown finished.
   const rest = () => {
-    if (still.matches) t = (scenes.find((s) => s.side === (pinned || 'b')) || scenes[0]).long - 0.01;
+    if (still.matches) {
+      const scene = scenes.find((s) => s.side === (pinned || 'b')) || scenes[0];
+      t = scene.at + scene.long - 0.01;
+    }
     draw();
   };
   const start = (next) => {
     app = next;
     plan();
-    t = 0;
+    t = Math.min(2.65, scenes[0].long - READ);
     rest();
     wake();
   };
@@ -304,7 +307,8 @@ export function demo(stage, still) {
     pinned = b.dataset.side;
     const k = now.talk;
     plan();
-    t = scenes.find((s) => s.talk === k).at;
+    const scene = scenes.find((s) => s.talk === k);
+    t = scene.at + (held ? scene.long - .01 : 0);
     rest();
     wake();
   }));
@@ -317,9 +321,18 @@ export function demo(stage, still) {
   };
   phone.addEventListener('change', fit);
   still.addEventListener('change', fit);
-  // There is no pause icon on the page. The keyboard still reaches this button.
+  // Keep the visible playback controls synchronized with the timeline.
+  $('.restart', stage).addEventListener('click', () => {
+    held = false;
+    t = 0;
+    button.textContent = 'Pause the example';
+    button.classList.remove('paused');
+    rest();
+    wake();
+  });
   button.addEventListener('click', () => {
     held = !held;
+    button.classList.toggle('paused', held);
     button.textContent = held ? 'Play the example' : 'Pause the example';
     wake();
   });

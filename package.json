@@ -9,7 +9,8 @@
   "scripts": {
     "test": "node --test",
     "bench": "node bench/truth.mjs final && node bench/recall.mjs final && node bench/depth.mjs final && node bench/session.mjs && node bench/handoff.mjs",
-    "site": "node site/build.mjs"
+    "site": "node site/build.mjs",
+    "preview": "node site/build.mjs && node site/serve.mjs"
   },
   "keywords": ["claude-code", "codex", "cursor", "gemini-cli", "antigravity", "agent-skill", "context", "memory", "tokens"],
   "repository": { "type": "git", "url": "git+https://github.com/Markk-dev/musubi.git" },

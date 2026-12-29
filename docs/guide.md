@@ -35,9 +35,25 @@ Replace `claude` with `codex`, `gemini`, `cursor`, `antigravity` or `other`, or 
 | Antigravity | Start a new conversation. |
 | Other agents | Nothing, if the agent reads `AGENTS.md`. |
 
+### Test Antigravity
+
+Installing the global skill makes Musubi available to the agent. Run the following check after initializing a project with `--agent antigravity`. Use a scratch project if you want to keep test records out of your working repository.
+
+From the project root, save a phrase and check that the local command can retrieve it.
+
+```sh
+node .agents/skills/musubi/scripts/musubi.mjs tie fact "The project memory test phrase is Juniper Harbor." --cord memorytest
+node .agents/skills/musubi/scripts/musubi.mjs doctor
+node .agents/skills/musubi/scripts/musubi.mjs pull "What is the project memory test phrase?"
+```
+
+Open a new Antigravity conversation in the same folder. Ask “What is the project memory test phrase? Answer without using tools.” If the agent answers “Juniper Harbor,” the phrase reached the fresh chat. If only the command finds it, check whether the phrase appears in the project's `AGENTS.md` and whether the agent loads that file. Ask the agent to run `musubi pull` when it needs a record outside the startup notes.
+
+To archive the test record, replace `<id>` with the ID printed by the first command and run `node .agents/skills/musubi/scripts/musubi.mjs drop <id>`.
+
 ## First session
 
-Work as usual. Three things now happen on their own:
+Antigravity relies on `AGENTS.md` and explicit commands. Cursor uses a rules file and can ask for matching records. In Claude Code, Codex and Gemini CLI, enabled hooks can do three things automatically.
 
 1. When you write a standing rule, such as "never edit rows in the ledger", Musubi saves it and tells you.
 2. When the agent makes a decision or finds a bug, it ends its reply with a line that starts with `musubi:`. Musubi saves that line.

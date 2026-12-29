@@ -194,7 +194,7 @@ export function story(root, still) {
   // Off the screen, nothing is left hanging: the scene is put to its end.
   new IntersectionObserver(([e]) => {
     seen = e.isIntersecting;
-    if (!seen && t > 0) (t = scenes[now].long), draw();
+    if (!seen && last && t > 0) (t = scenes[now].long), draw();
   }).observe(root);
   addEventListener('scroll', () => near && go(), { passive: true });
   still.addEventListener('change', () => go(true));
@@ -205,6 +205,7 @@ export function story(root, still) {
   }));
   ide.classList.toggle('moving', !still.matches);
   now = 0;
+  t = still.matches ? scenes[0].long : Math.min(3.5, scenes[0].long);
   draw();
   // For the tests.
   ide.player = { seek: (i, x) => ((near = seen = false), (now = i), (t = x), beats.forEach((b, k) => b.classList.toggle('now', k === i)), draw()), scenes };

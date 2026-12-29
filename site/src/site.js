@@ -55,9 +55,26 @@ document.addEventListener('click', async (e) => {
 }
 // Long pages: mark the part that is being read.
 {
+  const contents = document.querySelector('.contents');
+  if (contents) {
+    document.addEventListener('click', e => {
+      if (!contents.contains(e.target) || e.target.closest('a')) contents.open = false;
+    });
+    contents.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        contents.open = false;
+        contents.querySelector('summary').focus();
+      }
+    });
+    contents.addEventListener('focusout', e => {
+      if (e.relatedTarget && !contents.contains(e.relatedTarget)) contents.open = false;
+    });
+  }
   const links = new Map([...document.querySelectorAll('.doc aside a')].map((a) => [a.hash.slice(1), a]));
   const heads = [...document.querySelectorAll('.prose h2, .prose h3')];
   const mark = () => {
+    const length = Math.max(1, document.documentElement.scrollHeight - innerHeight);
+    document.documentElement.style.setProperty('--read', Math.min(1, scrollY / length));
     const now = heads.filter((h) => h.getBoundingClientRect().top < 140).at(-1);
     links.forEach((a, id) => a.classList.toggle('here', id === now?.id));
   };
@@ -103,4 +120,49 @@ for (const t of document.querySelectorAll('.table')) {
   });
   t.addEventListener('scroll', read, { passive: true });
   new ResizeObserver(read).observe(t);
+}
+
+// Desktop dropdowns use native summaries so the links also work without JS.
+{
+  const options = [...document.querySelectorAll('.drop')];
+  const close = except => options.forEach(el => { if (el !== except) el.open = false; });
+  for (const el of options) {
+    let timer, preview = false;
+    const summary = el.querySelector('summary');
+    el.addEventListener('toggle', () => {
+      if (el.open) close(el);
+      else preview = false;
+      summary.setAttribute('aria-expanded', String(el.open));
+    });
+    el.addEventListener('pointerenter', e => {
+      clearTimeout(timer);
+      if (e.pointerType === 'mouse' && !options.some(d => d.contains(document.activeElement))) {
+        timer = setTimeout(() => { if (!el.open) preview = el.open = true; }, 130);
+      }
+    });
+    el.addEventListener('pointerleave', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (!el.matches(':focus-within')) el.open = false; }, 180);
+    });
+    summary.addEventListener('click', e => {
+      clearTimeout(timer);
+      if (preview && e.detail && el.open) e.preventDefault();
+      preview = false;
+    });
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Escape') { el.open = false; summary.focus(); }
+      if (e.key === 'ArrowDown' && e.target === summary) {
+        e.preventDefault();
+        el.open = true;
+        el.querySelector('a').focus();
+      }
+    });
+  }
+  document.addEventListener('click', e => { if (!e.target.closest('.drop summary')) close(); });
+  document.addEventListener('focusin', e => close(e.target.closest('.drop')));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+  const end = document.querySelector('.signature');
+  if (end && !matchMedia('(prefers-reduced-motion:reduce)').matches) {
+    end.onpointermove = e => end.style.setProperty('--x', (40 + 20*e.clientX/innerWidth)+'%');
+  }
 }

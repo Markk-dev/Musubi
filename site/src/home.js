@@ -1,4 +1,5 @@
-import { ascii } from './ascii.js';
+import { terrain } from './terrain.js';
+import { motion } from './motion.js';
 import { buildGraph, buildIndex, recall, renderAnchor } from './core.js';
 import { demo } from './demo.js';
 import { story } from './story.js';
@@ -65,9 +66,9 @@ for (const list of $$('[role=tablist]')) {
 
 // The picture is decoration. If it fails, the page goes on without it.
 try {
-  ascii($('.top'), still);
+  terrain($('.terrain'), still);
 } catch (e) {
-  $('.ascii').remove();
+  $('.terrain')?.remove();
   console.error(e);
 }
 // The window lies back a little and stands up on the way down.
@@ -79,6 +80,7 @@ try {
   tilt();
 }
 demo($('.stage'), still);
+motion(still);
 {
   const gauge = $('.gauge');
   if (!still.matches) {
@@ -332,11 +334,11 @@ story($('.story'), still);
       const r = recall(graph, q, { index, seen: rules, sourceOf: (id) => sources[id] });
       found = r.chosen.map((c) => c.knot.id);
       tokens = r.tokens;
-      cells.forEach((c) => {
+      cells.forEach((c, idx) => {
         const i = found.indexOf(c.dataset.id);
         c.style.setProperty('--d', i < 0 ? 0 : i * 90);
         c.classList.toggle('on', i >= 0);
-        c.tabIndex = i < 0 ? -1 : 0;
+        c.tabIndex = (found.length ? i === 0 : idx === 0) ? 0 : -1;
       });
       $$('.map div').forEach((d) => d.classList.toggle('has', !!$('.on', d)));
       $$('.chips button').forEach((b) => b.setAttribute('aria-pressed', b.textContent === q));
@@ -344,10 +346,22 @@ story($('.story'), still);
     };
     for (const c of cells) {
       c.addEventListener('pointerenter', () => show(c.dataset.id));
-      c.addEventListener('focus', () => show(c.dataset.id));
+      c.addEventListener('focus', () => {
+        for (const cell of cells) cell.tabIndex = cell === c ? 0 : -1;
+        show(c.dataset.id);
+      });
+      c.addEventListener('keydown', e => {
+        const columns = getComputedStyle(c.parentElement).gridTemplateColumns.split(' ').length;
+        const step = {ArrowRight: 1, ArrowLeft: -1, ArrowDown: columns, ArrowUp: -columns}[e.key];
+        if (step === undefined) return;
+        e.preventDefault();
+        cells[(cells.indexOf(c) + step + cells.length) % cells.length].focus();
+      });
       c.addEventListener('click', () => show(c.dataset.id));
     }
-    $('.map').addEventListener('pointerleave', () => show(found[0]));
+    $('.map').addEventListener('pointerleave', e => {
+      if (e.pointerType !== 'touch') show($('.map :focus-visible')?.dataset.id ?? found[0]);
+    });
     $('#ask').addEventListener('submit', (e) => (e.preventDefault(), ask()));
     field.addEventListener('input', ask);
     $$('.chips button').forEach((b) => b.addEventListener('click', () => ((field.value = b.textContent), ask())));

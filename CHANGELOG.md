@@ -2,6 +2,25 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [Unreleased]
+
+### Added
+
+- `handoff --session ID [task]` and `brief "<task>"` commands for bounded local summaries in a fresh chat or an isolated side task, with `--budget` support.
+- `fold [--session ID] [--command NAME]` command to shorten long logs from stdin on hosts without output hooks, saving redacted full output to local blobs and keeping recent diagnostic IDs.
+- `archiveTools` setting in `config.json` (off by default) to store supported transcript tool inputs and results in local blobs for `find` and `show`.
+- Session IDs (`sessionIds`), `addedTokens`, `foldedTokens` and `netTokens` in `status --json`.
+- Live Codex benchmark harness, `live-benchmark.html` report and `usage-audit.html` token audit, plus `fold` and `handoff` test suites.
+- Website redesign with a three-layer dithered terrain hero rendered in a web worker (`terrain.js`, `terrain-worker.js`), Bricolage Grotesque display font, a five-card feature gallery (`Write`, `Select`, `Compress`, `Isolate`, `Verify`) with pause, step and drag controls, and shared dropdown navigation (`chrome.mjs`) across all pages.
+- `npm run preview` script to build and serve the website locally, and a `Test Antigravity` verification guide in `docs/guide.md`.
+
+### Changed
+
+- Compact replay now keeps bounded excerpts of recent requests, edited and read file paths, the latest unresolved command failure, recent diagnostic IDs and the previous reply, with local `show` links for long messages.
+- `site/serve.mjs` handles malformed URLs cleanly, prints the actual bound port, and suggests a PowerShell port override when port 4173 is already in use.
+- Improved website playback and keyboard controls: synced replay and pause controls in the agent comparison demo, arrow-key navigation in the memory playground map, and Escape or outside-click dismissal for dropdown menus and the page contents drawer.
+- Updated `README.md`, `docs/guide.md` and the landing page to separate simulated window costs from live model-reported token counts.
+
 ## [0.2.0] - 2026-12-25
 
 Khipu is now called Musubi. The folder is `.musubi`, the command is `musubi` and save lines start with `musubi:`.

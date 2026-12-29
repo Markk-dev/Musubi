@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import { estimateTokens, headline, live, recall, renderKnot } from '../skills/musubi/scripts/core.mjs';
 import { loadGraph } from '../bench/load.mjs';
 import { facts } from '../bench/report.mjs';
-import { demo } from './demo.mjs';
+import { command } from './chrome.mjs';
+import { gallery } from './gallery.mjs';
+import { demo, lights } from './demo.mjs';
 import { story } from './story.mjs';
 import { MORE, agentIcon, icon } from './icons.mjs';
 import { esc, inline } from './markdown.mjs';
@@ -19,7 +21,6 @@ const topics = [...new Set(all.map((k) => k.cord))].sort();
 const plain = (t) => t.replaceAll('`', '');
 
 const copy = (text, label = '') => `<button type="button" class="copy" data-copy="${esc(text)}" aria-label="Copy the command${label ? ` for ${label}` : ''}">${icon('copy')}${icon('done', 'ok')}</button>`;
-const cmd = (text) => `<div class="cmd"><code>${esc(text)}</code>${copy(text)}</div>`;
 // Several tabs can share one panel, when only its content changes.
 const tab = (panel) => ([id, name], i) => `<button type="button" role="tab" id="t-${id}" aria-controls="${panel || `p-${id}`}" aria-selected="${!i}" tabindex="${i ? -1 : 0}">${name}</button>`;
 const tablist = (label, items, cls, panel) => `<div class="${cls}" role="tablist" aria-label="${label}">${items.map(tab(panel)).join('')}</div>`;
@@ -29,11 +30,14 @@ const num = (v, d = 0, u = '') => `<b data-n="${v}" data-d="${d}" data-u="${u}">
 
 const DEMO = demo({ graph });
 const stage = () => `<section class="stage" id="demo" aria-labelledby="demo-h"><h2 id="demo-h" class="vh">The same request with and without Musubi, in four agents</h2>
-<button type="button" class="keys">Pause the example</button>
-<div class="lift"><div class="head">${DEMO.sides}${tablist('Agent', DEMO.tabs, 'rig')}</div>
-${DEMO.html}</div>
-<dl class="gauge">${[['Without Musubi', setup.default], ['With Musubi', setup.musubi]].map(([t, s], i) => `<div class="${i ? 'with' : ''}"><dt>${t}</dt><dd><i style="--v:${((s.average / setup.default.average) * 100).toFixed(1)}%"></i>${num(Math.round(s.average / 1000), 0, 'K')}</dd></div>`).join('')}</dl>
-<p class="fine">Average window in the test session, in tokens. The example is scripted. The cards with the red knot are real Musubi records, which the apps do not show.</p></section>`;
+<div class="lift"><div class="terminal">
+<div class="head">${lights}${tablist('Agent', DEMO.tabs, 'rig')}
+<div class="player"><button class="restart" type="button" aria-label="Replay the example" title="Replay"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 8a6.8 6.8 0 1 1 1 6M3.5 3v5h5"/></svg></button>
+<button type="button" class="keys">Pause the example</button></div></div>
+${DEMO.sides}${DEMO.html}
+</div></div>
+<dl class="gauge">${[['400K window', setup.default], ['100K + Musubi', setup.musubi]].map(([t, s], i) => `<div class="${i ? 'with' : ''}"><dt>${t}</dt><dd><i style="--v:${((s.average / setup.default.average) * 100).toFixed(1)}%"></i>${num(Math.round(s.average / 1000), 0, 'K')}</dd></div>`).join('')}</dl>
+<p class="fine">Average context size in a simulated session. The comparison above is scripted. Cards with a red knot show real sample records.</p></section>`;
 
 /* ----------------------------------------------------------- benchmark */
 
@@ -59,13 +63,13 @@ const VIEWS = [
 ];
 const table = () => `<div class="table" tabindex="0"><table><thead><tr><th scope="col">Window</th><th scope="col">Tokens sent</th><th scope="col">Cost</th><th scope="col">Compactions</th><th scope="col">Average window</th><th scope="col">Records kept</th></tr></thead><tbody>
 ${results.setups.map((s) => `<tr${s.id === 'musubi' ? ' class="us"' : ''}><th scope="row">${s.name}</th><td>${M(s.sent)}</td><td>${cost(s).toFixed(1)}%</td><td>${s.compactions}</td><td>${K(s.average)}</td><td>${rate(s).toFixed(1)}%</td></tr>`).join('')}</tbody></table></div>${MORE}`;
-const bench = () => `<section class="bench" id="numbers" aria-labelledby="bench-h"><div class="wrap"><h2 id="bench-h">One session,<br>five windows</h2>
+const bench = () => `<section class="bench" id="numbers" aria-labelledby="bench-h"><div class="wrap"><div class="section-intro"><h2 id="bench-h">One session.<br><em>Five windows.</em></h2><p>We simulated 240 requests across a million tokens of work. Change the metric to see how window size affects cost and recall.</p></div>
 <svg class="vh" aria-hidden="true"><defs><linearGradient id="cord-v" gradientUnits="userSpaceOnUse" x1="62" x2="66" y1="0" y2="0" spreadMethod="repeat">${CORD}</linearGradient></defs></svg>
 <div class="board">${tablist('Measure', VIEWS.map(([id, name, body]) => [`v-${id}`, `<span class="lb">${name}</span>${body}`]), 'metrics', 'p-bench')}
 <div class="plot" id="p-bench" role="tabpanel" aria-labelledby="t-v-kept" tabindex="0" data-runs="${esc(JSON.stringify(data.runs))}" data-a="${data.trace.a.join()}" data-b="${data.trace.b.join()}"></div>
 <div class="caps">${VIEWS.map(([id, , , cap], i) => `<p data-cap="${id}"${i ? ' hidden' : ''}>${cap}</p>`).join('')}</div>
 <a class="hang" href="benchmarks.html">How it was measured ${icon('right')}</a></div>
-<details class="data" open><summary>Show the table</summary><div>${table()}<p>The small window saves the money. Musubi adds ${facts.over} and keeps the memory. This is a generated session: it counts tokens and does not grade answers.</p></div></details></div></section>`;
+<details class="data" open><summary>Show the table</summary><div>${table()}<p>A smaller window accounts for most of the savings. At the same 100K window, Musubi added ${facts.over} to simulated cost and made more records available. See the <a href="live-benchmark.html">separate live Codex test</a> for model-reported token counts.</p></div></details></div></section>`;
 
 /* -------------------------------------------------------------- depths */
 
@@ -80,7 +84,7 @@ const DEPTHS = [
 ].map(([id, name, words, raw, when]) => ({ id, name, words, when, tokens: estimateTokens(raw) }));
 const most = DEPTHS.at(-1).tokens;
 // The four steps play by themselves. Without a script, or without motion, they are a list.
-const depths = () => `<section class="depths" aria-labelledby="depth-h"><div class="wrap"><h2 id="depth-h">One record,<br>four depths</h2>
+const depths = () => `<section class="depths" aria-labelledby="depth-h"><div class="wrap"><div class="section-intro"><h2 id="depth-h">One record.<br><em>Four levels of detail.</em></h2><p>Start with a short reference. When a question needs more context, Musubi can pull in the decision or the message behind it.</p></div>
 <div class="board whole"><button type="button" class="keys">Pause the four depths</button><ol class="metrics four" aria-hidden="true">${DEPTHS.map((d) => `<li><span class="lb">${d.name}</span><small>${d.when}</small></li>`).join('')}</ol>
 <div class="deep"><div class="words">${DEPTHS.map((d) => `<div data-depth="${d.id}" data-tokens="${d.tokens}"><h3>${d.name}, ${d.tokens} tokens</h3><p>${esc(d.words)}</p></div>`).join('')}</div>
 <div class="count"><div class="cells" aria-hidden="true">${Array.from({ length: most }, (_, i) => `<i${i < DEPTHS[0].tokens ? ' class="on"' : ''}></i>`).join('')}</div><p aria-hidden="true">${num(DEPTHS[0].tokens)} tokens</p></div></div></div></div></section>`;
@@ -88,53 +92,57 @@ const depths = () => `<section class="depths" aria-labelledby="depth-h"><div cla
 /* ----------------------------------------------------------------- ask */
 
 const TRIES = ['why did we turn down Algolia?', 'who can approve a refund?', 'photos show up sideways'];
-const ask = () => `<section class="query dark" aria-labelledby="ask-h"><div class="wrap"><div><h2 id="ask-h">Ask the memory</h2>
+const ask = () => `<section id="playground" class="query dark" aria-labelledby="ask-h"><div class="wrap"><div class="question"><div><h2 id="ask-h">Ask the memory.</h2><p class="explain">Search ${all.length} sample records locally. Try a question or pick a topic on the map.</p>
 <form id="ask"><label class="vh" for="q">Your request</label><input id="q" name="q" autocomplete="off" maxlength="300" value="${esc(TRIES[0])}"></form>
-<div class="chips" role="group" aria-label="Examples">${TRIES.map((t) => `<button type="button">${t}</button>`).join('')}</div>
+<div class="chips" role="group" aria-label="Examples">${TRIES.map((t) => `<button type="button">${t}</button>`).join('')}</div></div>
 <div id="result" aria-live="polite"><p class="answer">Loading the records</p></div></div>
 <div class="map" role="group" aria-label="${all.length} records in ${topics.length} topics">${topics.map((t) => `<div><span>${t}</span><p>${all.filter((k) => k.cord === t).map((k) => `<button type="button" tabindex="-1" data-id="${k.id}" aria-label="${esc(headline(k.text))}"></button>`).join('')}</p></div>`).join('')}</div></div></section>`;
 
 /* ------------------------------------------------------------ research */
 
 const PAPERS = [['DeepSeek V4', 'https://arxiv.org/abs/2606.19348'], ['Engram', 'https://arxiv.org/abs/2601.07372'], ['QwenLong-CPRS', 'https://arxiv.org/abs/2505.18092'], ['MiniMax Sparse Attention', 'https://arxiv.org/abs/2606.13392']];
-const research = () => `<section class="papers" aria-labelledby="pap-h"><div class="wrap"><h2 id="pap-h"><a href="research.html">Built on ideas from</a></h2><ul>${PAPERS.map(([n, u]) => `<li><a href="${u}">${n}${icon('out')}</a></li>`).join('')}</ul></div></section>`;
+const research = () => `<section class="papers" aria-labelledby="pap-h"><div class="wrap"><h2 id="pap-h"><a href="research.html">Research notes</a></h2><ul>${PAPERS.map(([n, u]) => `<li><a href="${u}">${n}${icon('out')}</a></li>`).join('')}</ul></div></section>`;
 
 /* ------------------------------------------------------------- install */
 
 function install(config) {
   const add = `npx skills add ${config.repo}`;
   const AG = [
-    ['claude', 'Claude Code', ['❯', '/autocompact 100k']], ['codex', 'Codex', ['›', '/hooks']], ['cursor', 'Cursor'],
+    ['claude', 'Claude Code'], ['codex', 'Codex', ['›', '/hooks']], ['cursor', 'Cursor'],
     ['antigravity', 'Antigravity'], ['gemini', 'Gemini CLI'], ['other', 'Other agents'],
   ];
   const line = (sign, c, n) => `<li><span aria-hidden="true">${sign}</span><code>${esc(c)}</code>${copy(c, n)}</li>`;
-  return `<section class="install" id="install" aria-labelledby="in-h"><div class="wrap"><div><h2 id="in-h">Add it to<br>your project</h2><p>Node 20 or newer, and 22.20 for <code>npx skills</code>.</p><a href="docs.html">Read the docs ${icon('right')}</a></div>
+  return `<section class="install" id="install" aria-labelledby="in-h"><div class="wrap"><div><h2 id="in-h">Choose your<br><em>coding agent.</em></h2><p>Run the setup in your project folder. Use Node 22.20 or newer for the skills installer.</p><a href="docs.html">Read the docs ${icon('right')}</a></div>
 <div class="kit">${tablist('Agent', AG.map(([id, n]) => [`i-${id}`, `${agentIcon(id)}<span class="nm"><span>${n}</span></span>`]), 'agents')}
-<div class="shell">${AG.map(([id, n, last], i) => `<ul role="tabpanel" id="p-i-${id}" aria-labelledby="t-i-${id}"${i ? ' hidden' : ''}>${line('$', add, n)}${line('$', `npx ${config.npm} init --agent ${id}`, n)}${last ? line(last[0], last[1], n) : ''}</ul>`).join('')}</div></div></div></section>`;
+<div class="shell">${AG.map(([id, n, last], i) => `<ul role="tabpanel" id="p-i-${id}" aria-labelledby="t-i-${id}"${i ? ' hidden' : ''}>${line('$', add, n)}${line('$', `npx github:${config.repo} init --agent ${id}`, n)}${last ? line(last[0], last[1], n) : ''}${id === 'antigravity' ? `<li class="test-agent"><a href="docs.html#test-antigravity">Test memory in a new chat ${icon('right')}</a></li>` : ''}</ul>`).join('')}</div></div></div></section>`;
 }
 const FAQ = [
-  ['Does it make the answers better?', 'Not measured yet. The tests count tokens and check which records are in the window.'],
-  ['Why not a window with a million tokens?', `You pay for the whole window on every request: ${facts.sent.million} tokens in the test session, against ${facts.sentMusubi} with Musubi.`],
-  ['Does anything leave my machine?', 'Musubi sends nothing. What it adds goes to your agent\'s model, like the rest of the window.'],
-  ['What if a record is wrong?', `Musubi compares it with the code first and says when it no longer fits. That kept ${facts.truth} test cases right, against ${facts.truthOff} without the checks. To correct a record, save a new one.`],
+  ['Does it reduce token usage?', `It depends on your workflow. A smaller context window and shorter logs can cut repeated input. At the same window size, memory alone added ${facts.over} to the simulated cost.`],
+  ['Does it make answers better?', 'In a live Codex test, both versions passed all 27 final code checks. Filtering repetitive logs also helped recover a missing warning ID after three native compactions. One task cannot establish a general improvement.'],
+  ['Where does the memory live?', 'Musubi writes to `.musubi/` in your project. It makes no network requests. The records your agent includes in a prompt go to its model provider.'],
+  ['Can I correct a decision?', 'Yes. Save a replacement with `--replaces` and the old record ID. Musubi keeps the history and prioritizes the new record.'],
+  ['What happens when I switch agents?', 'Agents in the same project can share the records. Hook support varies. Antigravity reads the project rules in `AGENTS.md`. Save important decisions explicitly.'],
 ];
 
 export { TRIES };
-export function home({ config, github }) {
-  const skill = `npx skills add ${config.repo}`;
-  return `
-<div class="top dark"><section class="hero"><canvas class="ascii" aria-hidden="true"></canvas><h1>${['Small window.', 'Long memory.'].map((l, j) => `<span class="ln-up">${l.split(' ').map((w, i) => `<span style="--i:${j * 2 + i}">${w}</span>`).join(' ')}</span>`).join('<br>')}</h1>
-<p>Musubi ties your project's decisions into a memory that your coding agent keeps through every compaction.</p>
-<div class="act">${cmd(skill)}</div></section>
+export function home({ config, version }) {
+  return `<div class="top dark">
+<section class="hero">
+<div class="landscape" aria-hidden="true"><canvas class="terrain"></canvas></div>
+<div class="hero-body">
+<a href="changelog.html" class="release"><span><i></i>v${version}</span> What’s new ${icon('shut')}</a>
+<h1><span>Small window.</span> <span>Long memory<b>.</b></span></h1>
+<p>Musubi keeps your coding agent’s rules, decisions, and fixes in memory across context resets.</p>
+<div class="act">${command('npx skills add ' + config.repo)}</div>
+</div>
+</section>
 ${stage()}</div>
+${gallery()}
 ${story({ graph, events, ids })}
 ${bench()}
 ${depths()}
 ${ask()}
 ${research()}
 ${install(config)}
-<section class="faq" aria-labelledby="faq-h"><div class="wrap"><h2 id="faq-h">Questions</h2><div>${FAQ.map(([q, a]) => `<details><summary>${q}${icon('plus')}</summary><div><p>${inline(a)}</p></div></details>`).join('')}</div></div></section>
-<section class="last dark" aria-labelledby="last-h"><h2 id="last-h" class="vh">Install Musubi</h2>
-<button type="button" class="copy giant" data-copy="${esc(skill)}" aria-label="Copy the command: ${esc(skill)}"><code>npx skills add <br>${esc(config.repo)}<i class="caret"></i></code><span>${icon('copy')}${icon('done', 'ok')}<b data-idle="Copy">Copy</b></span></button>
-<a href="${github}">See the code ${icon('out')}</a></section>`;
+<section class="faq" id="questions" aria-labelledby="faq-h"><div class="wrap"><h2 id="faq-h">Common<br><em>questions.</em></h2><div>${FAQ.map(([q, a]) => `<details><summary>${q}${icon('plus')}</summary><div><p>${inline(a)}</p></div></details>`).join('')}</div></div></section>`;
 }
